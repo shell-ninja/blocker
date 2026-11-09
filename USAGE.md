@@ -132,6 +132,7 @@ blocker service is safely stopped and replaced with the new build as root, and:
 * your **password, `blocker.conf` and rules are kept** (options such as `--mode` or `--delay-hours` do not change
   them); a config from an older version gets the missing blocks appended — the **redirect** settings (landing page
   on) and, if needed, the popup settings; an enabled popup is switched **off** (set `popup = yes` to keep both);
+* **Night Curfew settings are strictly preserved**: you cannot modify `--curfew-time`, `--curfew-start`, or `--curfew-end` during `--upgrade`. This anti-tamper restriction ensures curfew hours cannot be pushed back immediately before scheduled auto-shutdown. Changing curfew hours requires unlocking via the authorized delayed countdown workflow;
 * plain-text rule files of the old layout (`/etc/blocker/keywords.txt`, `whitelist.txt`, baselines) are **moved into
   the hidden vault** and deleted;
 * the **new default block list is merged in** (`blocker add --defaults`, the list built into the new binary; adding rules needs no

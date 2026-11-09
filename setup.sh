@@ -15,6 +15,7 @@
 # --unblock DOMAIN,
 # --redirect-url URL, --no-redirect, --popup, --popup-message TEXT,
 # --random-password, --password-stdin, --upstream, --no-firewall).
+# Note: Night Curfew setup options cannot be combined with --upgrade (anti-tamper policy).
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -104,7 +105,7 @@ run_with_spinner() {
 
 say()  { printf " ${C_CYAN}│${C_RESET}  ${C_BOLD}%s${C_RESET}\n" "$*"; }
 warn() { printf " ${C_YELLOW}▲ warning:${C_RESET} %s\n" "$*" >&2; }
-die()  { printf "\n${C_RED}✖ error:${C_RESET} %s\n\n" "$*" >&2; exit 1; }
+die()  { printf "\n${C_RED}✖ error:${C_RESET} %b\n\n" "$*" >&2; exit 1; }
 fail() { if [ "$DRY" = 1 ]; then warn "$* (would abort)"; else die "$*"; fi; }
 run()  { if [ "$DRY" = 1 ]; then echo "+ $*"; else "$@"; fi; }
 as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
@@ -156,12 +157,28 @@ while [ $# -gt 0 ]; do
 done
 has_arg() { local a; for a in ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}; do [ "$a" = "$1" ] && return 0; done; return 1; }
 
+has_curfew_arg() {
+  local a
+  for a in ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}; do
+    case "$a" in
+      --curfew|--no-curfew|--curfew-time|--curfew-time=*|--curfew-start|--curfew-start=*|--curfew-end|--curfew-end=*)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
 if has_arg --no-curfew; then
   die "Disabling Night Curfew auto-shutdown is not permitted (strictly enforced policy)."
 fi
 
-# Night Curfew auto-shutdown is mandatory: ensure --curfew is always passed to blocker install
-if ! has_arg --curfew; then
+if [ "$UPGRADE" = 1 ] && has_curfew_arg; then
+  die "Altering Night Curfew settings during an upgrade is restricted.\nCurfew schedule cannot be modified during upgrade (preventing curfew bypass before scheduled shutdown).\nTo change curfew hours, use the authorized delayed unlock workflow."
+fi
+
+# Night Curfew auto-shutdown is mandatory: ensure --curfew is always passed to blocker install on fresh install
+if [ "$UPGRADE" = 0 ] && ! has_arg --curfew; then
   INSTALL_ARGS+=(--curfew)
 fi
 
@@ -248,6 +265,9 @@ fi
 if [ "$INSTALLED" = 0 ] && [ "$UPGRADE" = 1 ]; then
   status_warn "no existing installation found: switching to fresh install"
   UPGRADE=0
+  if ! has_arg --curfew; then
+    INSTALL_ARGS+=(--curfew)
+  fi
 fi
 
 # Port 53 check
@@ -290,6 +310,7 @@ if [ "$UPGRADE" = 1 ]; then
   printf " ${C_CYAN}│${C_RESET}  ${C_BOLD}Action:${C_RESET} Upgrade existing installation to blocker 1.0.0\n"
   printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Preserves existing password, custom rules, and whitelist entries${C_RESET}\n"
   printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Re-arms systemd service units and kernel-level immutable locks${C_RESET}\n"
+  printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Curfew schedule is preserved (curfew modifications restricted during upgrade)${C_RESET}\n"
 else
   printf " ${C_CYAN}│${C_RESET}  ${C_BOLD}Install Target:${C_RESET} /usr/local/sbin/blocker (systemd service)\n"
   printf " ${C_CYAN}│${C_RESET}  ${C_BOLD}DNS Hijack Protection:${C_RESET} /etc/resolv.conf pinned & immutable (chattr +i)\n"

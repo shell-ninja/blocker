@@ -95,7 +95,7 @@ The script will:
 | `--ig-block / --no-ig-block` | Enable or disable Instagram explore & search blocking (default enabled) |
 | `--no-firewall` | Skip the nftables DNS-bypass rules |
 | `--build-only` | Just compile, install nothing |
-| `--upgrade` | Replace an existing install cleanly without waiting for delay countdowns |
+| `--upgrade` | Replace an existing install cleanly without waiting for delay countdowns (curfew schedule changes are restricted) |
 | `--unblock DOMAIN` | Remove a domain from block rules and whitelist it immediately |
 | `--dry-run` | Show what would happen without doing anything |
 
@@ -140,6 +140,7 @@ sudo ./setup.sh --upgrade --yes
 The upgrade routine:
 - Seamlessly unlocks immutable file attributes (`chattr -i`)
 - Signals the daemon for an authorized upgrade stop without triggering watchdog alarms or waiting for unlock countdowns
+- Preserves existing curfew schedule (altering curfew settings during upgrade is strictly prohibited to prevent curfew evasion before scheduled shutdown)
 - Recompiles the C++ binary and packs the updated WebExtension
 - Deploys updated systemd units (`blocker.service`, `blocker-guard.timer`, `blocker-crxserve.service`)
 - Re-applies enterprise browser policies and re-arms immutable protections
