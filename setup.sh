@@ -284,10 +284,11 @@ fi
 step "2/4" "Compilation & Binary Assembly"
 run_with_spinner "Compiling core engine with system hardening" make
 [ "$DRY" = 1 ] || [ -x build/blocker ] || die "compilation failed: build/blocker not created"
+[ "$DRY" = 1 ] || [ -f build/libtimeprotect.so ] || die "compilation failed: build/libtimeprotect.so not created"
 
 if [ "$BUILD_ONLY" = 1 ]; then
   printf "\n${C_GREEN}╭──────────────────────────────────────────────────────────────────────────────╮${C_RESET}\n"
-  printf "${C_GREEN}│${C_RESET}  ${C_BOLD}✔ Success:${C_RESET} Binary compiled at ${C_CYAN}build/blocker${C_RESET} (standalone build).             ${C_GREEN}│${C_RESET}\n"
+  printf "${C_GREEN}│${C_RESET}  ${C_BOLD}✔ Success:${C_RESET} Binaries compiled: ${C_CYAN}build/blocker${C_RESET}, ${C_CYAN}build/libtimeprotect.so${C_RESET}.  ${C_GREEN}│${C_RESET}\n"
   printf "${C_GREEN}╰──────────────────────────────────────────────────────────────────────────────╯${C_RESET}\n\n"
   exit 0
 fi
@@ -311,6 +312,7 @@ if [ "$UPGRADE" = 1 ]; then
   printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Preserves existing password, custom rules, and whitelist entries${C_RESET}\n"
   printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Re-arms systemd service units and kernel-level immutable locks${C_RESET}\n"
   printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Curfew schedule is preserved (curfew modifications restricted during upgrade)${C_RESET}\n"
+  printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Deploys anti-tamper clock protection and StevenBlack rule tables${C_RESET}\n"
 else
   printf " ${C_CYAN}│${C_RESET}  ${C_BOLD}Install Target:${C_RESET} /usr/local/sbin/blocker (systemd service)\n"
   printf " ${C_CYAN}│${C_RESET}  ${C_BOLD}DNS Hijack Protection:${C_RESET} /etc/resolv.conf pinned & immutable (chattr +i)\n"
@@ -395,6 +397,7 @@ if [ "$DRY" = 0 ]; then
   as_root chattr -i /usr/share/blocker/* /usr/share/blocker/*/* /usr/share/blocker/*/*/* 2>/dev/null || true
   as_root chattr -i /usr/share/blocker/shield.crx /usr/share/blocker/shield_ext_id /usr/share/blocker/shield_update.xml /usr/share/blocker/shield.pem 2>/dev/null || true
   as_root rm -f /usr/share/blocker/shield.crx 2>/dev/null || true
+  as_root chattr -i /usr/local/lib/blocker/* /usr/local/lib/blocker /etc/ld.so.preload /usr/local/bin/date /usr/local/bin/timedatectl /usr/local/bin/hwclock /etc/polkit-1/rules.d/99-blocker-time.rules /etc/sudoers.d/99-blocker-time 2>/dev/null || true
 fi
 
 # Stage and package Blocker Web Shield before running blocker install
@@ -498,6 +501,15 @@ XMLEOF
       SHIELD_EXT_ID=""
     fi
   fi
+fi
+
+# ---- Stage time tamper protection library ----
+if [ "$DRY" = 0 ] && [ -f build/libtimeprotect.so ]; then
+  as_root mkdir -p /usr/local/lib/blocker
+  as_root chattr -i /usr/local/lib/blocker/libtimeprotect.so 2>/dev/null || true
+  as_root cp -f build/libtimeprotect.so /usr/local/lib/blocker/libtimeprotect.so
+  as_root chmod 755 /usr/local/lib/blocker/libtimeprotect.so
+  status_ok "libtimeprotect.so deployed to /usr/local/lib/blocker"
 fi
 
 # Deploy blocker service, systemd watchers and network defenses

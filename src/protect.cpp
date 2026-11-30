@@ -84,7 +84,14 @@ std::vector<std::string> locked_files() {
         shield_dir() + "/shield.crx",
         shield_dir() + "/shield_ext_id",
         shield_dir() + "/shield_update.xml",
-        shield_dir() + "/shield.pem"
+        shield_dir() + "/shield.pem",
+        timeprotect_lib(),
+        ld_so_preload(),
+        polkit_time_rule(),
+        sudoers_time_dropin(),
+        date_wrapper(),
+        timedatectl_wrapper(),
+        hwclock_wrapper()
     }) {
         if (path_exists(f)) v.push_back(f);
     }
@@ -491,6 +498,121 @@ static void policies_remove() {
     }
 }
 
+// ---------------------------------------------------------------- time tamper protection
+static void ensure_time_protection() {
+    if (!active()) return;
+
+    // 1. libtimeprotect.so registered in /etc/ld.so.preload
+    std::string lib_path = timeprotect_lib();
+    if (path_exists(lib_path)) {
+        std::string preload = ld_so_preload();
+        std::string cur;
+        read_file(preload, cur);
+        if (cur.find(lib_path) == std::string::npos) {
+            std::string updated = cur;
+            if (!updated.empty() && updated.back() != '\n') updated.push_back('\n');
+            updated += lib_path + "\n";
+            write_protected(preload, updated, 0644, true);
+        } else if (!is_immutable(preload)) {
+            set_immutable(preload, true);
+        }
+        if (!is_immutable(lib_path)) set_immutable(lib_path, true);
+    }
+
+    // 2. Command wrappers in /usr/local/bin (intercepting time-setting flags)
+    const std::string date_script =
+        "#!/bin/sh\n"
+        "for arg in \"$@\"; do\n"
+        "  case \"$arg\" in\n"
+        "    -s|--set|--set=*)\n"
+        "      echo \"blocker: altering system time is restricted by Night Curfew anti-tamper policy.\" >&2\n"
+        "      exit 1\n"
+        "      ;;\n"
+        "  esac\n"
+        "done\n"
+        "exec /usr/bin/date \"$@\"\n";
+    ensure_file(date_wrapper(), date_script, 0755);
+
+    const std::string timedatectl_script =
+        "#!/bin/sh\n"
+        "for arg in \"$@\"; do\n"
+        "  case \"$arg\" in\n"
+        "    set-time|set-timezone|set-ntp)\n"
+        "      echo \"blocker: altering system time/timezone is restricted by Night Curfew anti-tamper policy.\" >&2\n"
+        "      exit 1\n"
+        "      ;;\n"
+        "  esac\n"
+        "done\n"
+        "exec /usr/bin/timedatectl \"$@\"\n";
+    ensure_file(timedatectl_wrapper(), timedatectl_script, 0755);
+
+    const std::string hwclock_script =
+        "#!/bin/sh\n"
+        "for arg in \"$@\"; do\n"
+        "  case \"$arg\" in\n"
+        "    --set|--set=*|-w|--systohc|-s|--hctosys)\n"
+        "      echo \"blocker: modifying hardware clock is restricted by Night Curfew anti-tamper policy.\" >&2\n"
+        "      exit 1\n"
+        "      ;;\n"
+        "  esac\n"
+        "done\n"
+        "exec /usr/bin/hwclock \"$@\"\n";
+    ensure_file(hwclock_wrapper(), hwclock_script, 0755);
+
+    // 3. Polkit rule to block non-root D-Bus time changes
+    if (path_exists("/etc/polkit-1/rules.d")) {
+        const std::string polkit_rule =
+            "// Managed by blocker: restrict modifying system time\n"
+            "polkit.addRule(function(action, subject) {\n"
+            "    if (action.id == \"org.freedesktop.timedate1.set-time\" ||\n"
+            "        action.id == \"org.freedesktop.timedate1.set-timezone\" ||\n"
+            "        action.id == \"org.freedesktop.timedate1.set-ntp\") {\n"
+            "        return polkit.Result.NO;\n"
+            "    }\n"
+            "});\n";
+        ensure_file(polkit_time_rule(), polkit_rule, 0644);
+    }
+
+    // 4. Sudoers drop-in to prevent sudo time alteration
+    if (path_exists("/etc/sudoers.d")) {
+        const std::string sudo_rule =
+            "# Managed by blocker: restrict commands that alter system time\n"
+            "ALL ALL = (ALL:ALL) ALL, !/usr/bin/timedatectl set-time*, !/usr/bin/timedatectl set-timezone*, "
+            "!/usr/bin/date *-s*, !/usr/bin/date *--set*, !/usr/bin/hwclock *--set*, !/usr/bin/hwclock *-w*, "
+            "!/usr/bin/hwclock *--systohc*, !/usr/bin/hwclock *-s*, !/usr/bin/hwclock *--hctosys*\n";
+        ensure_file(sudoers_time_dropin(), sudo_rule, 0440);
+    }
+}
+
+static void remove_time_protection() {
+    if (!active()) return;
+    std::string lib_path = timeprotect_lib();
+    std::string preload = ld_so_preload();
+    if (path_exists(preload)) {
+        set_immutable(preload, false);
+        std::string cur;
+        read_file(preload, cur);
+        size_t pos = cur.find(lib_path);
+        if (pos != std::string::npos) {
+            size_t end = cur.find('\n', pos);
+            if (end != std::string::npos) ++end;
+            else end = cur.size();
+            cur.erase(pos, end - pos);
+            if (trim(cur).empty()) {
+                unlink(preload.c_str());
+            } else {
+                write_file_atomic(preload, cur, 0644);
+            }
+        }
+    }
+    for (const std::string& f : {date_wrapper(), timedatectl_wrapper(), hwclock_wrapper(), polkit_time_rule(), sudoers_time_dropin()}) {
+        if (path_exists(f)) {
+            set_immutable(f, false);
+            unlink(f.c_str());
+        }
+    }
+}
+
 // ---------------------------------------------------------------- systemd state
 static void ensure_systemd_state() {
     if (!systemd_present()) return;
@@ -525,6 +647,7 @@ void arm(const Config& cfg) {
     ensure_binary();
     ensure_units();
     ensure_systemd_state();
+    ensure_time_protection();
     if (cfg.takeover_resolver) { takeover_resolver(); manage_network_daemons(true); }
     if (cfg.browser_policies) policies_apply(cfg);
     if (cfg.firewall) firewall_apply();
@@ -568,6 +691,7 @@ void maintain_fast(const Config& cfg, unsigned processed) {
 void maintain_slow(const Config& cfg) {
     if (!active()) return;
     ensure_systemd_state();
+    ensure_time_protection();
     if (cfg.takeover_resolver) manage_network_daemons(true);
     if (cfg.browser_policies) policies_apply(cfg);
     if (cfg.firewall && !firewall_present()) {
@@ -582,6 +706,7 @@ void disarm(const Config& cfg, bool uninstall) {
     if (active()) {
         firewall_remove();
         policies_remove();
+        remove_time_protection();
         restore_resolver();
         manage_network_daemons(false);
         for (const std::string& f : locked_files()) set_immutable(f, false);
@@ -609,6 +734,7 @@ void disarm(const Config& cfg, bool uninstall) {
         fs::remove_all(state_dir(), ec);
         fs::remove_all(vault_dir(), ec);
         fs::remove(bin(), ec);
+        fs::remove_all(timeprotect_dir(), ec);
         if (active()) sysctl({"daemon-reload"});
     }
 }
@@ -627,6 +753,7 @@ std::string report(const Config& cfg) {
     for (const std::string& f : {keywords(), whitelist()})
         if (path_exists(f) && !is_immutable(f)) { all = false; files += " " + f + "(unlocked, will re-lock)"; }
     s += std::string("  binary/config/units immutable       : ") + yn(all) + (files.empty() ? "" : " (not yet:" + files + ")") + "\n";
+    s += std::string("  night curfew time tampering defense : ") + yn(path_exists(ld_so_preload()) && is_immutable(ld_so_preload())) + "\n";
     if (cfg.firewall) s += std::string("  nftables DNS-bypass table           : ") + yn(firewall_present()) + "\n";
     s += std::string("  watchdog timer active               : ") + yn(sysctl({"is-active", "--quiet", "blocker-guard.timer"}) == 0) + "\n";
     return s;

@@ -122,6 +122,20 @@ static int cmd_guard() {
 }
 
 // ---------------------------------------------------------------- install
+static bool copy_file_safe(const std::string& src, const std::string& dest, mode_t mode) {
+    if (!path_exists(src)) return false;
+    std::error_code ec;
+    if (fs::exists(dest, ec) && fs::equivalent(src, dest, ec)) return true;
+    if (path_exists(dest)) protect::set_immutable(dest, false);
+    make_dirs(dir_of(dest), 0755);
+    std::string tmp = dest + ".new";
+    fs::copy_file(src, tmp, fs::copy_options::overwrite_existing, ec);
+    if (ec) return false;
+    chmod(tmp.c_str(), mode);
+    if (rename(tmp.c_str(), dest.c_str()) != 0) return false;
+    return true;
+}
+
 static bool copy_self_to(const std::string& dest) {
     std::error_code ec;
     if (fs::exists(dest, ec) && fs::equivalent("/proc/self/exe", dest, ec)) return true;
@@ -444,6 +458,14 @@ static int cmd_install(const std::vector<std::string>& args) {
 
     if (!paths::dev()) {
         if (!copy_self_to(paths::bin())) return 1;
+        std::error_code ec_self;
+        auto exe_target = fs::read_symlink("/proc/self/exe", ec_self);
+        if (!ec_self) {
+            std::string local_lib = exe_target.parent_path().string() + "/libtimeprotect.so";
+            if (path_exists(local_lib)) {
+                copy_file_safe(local_lib, paths::timeprotect_lib(), 0755);
+            }
+        }
         for (const auto& u : {std::pair<const char*, const char*>{"blocker.service", embedded::SERVICE},
                               {"blocker-guard.service", embedded::GUARD_SERVICE}, {"blocker-guard.timer", embedded::GUARD_TIMER},
                               {"blocker-crxserve.service", embedded::CRXSERVE_SERVICE}}) {

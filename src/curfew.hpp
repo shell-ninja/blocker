@@ -26,6 +26,7 @@ public:
 
 private:
     void trigger_poweroff(Popup* popup, const std::string& reason);
+    void check_clock_rollback(time_t now_sec, Popup* popup);
 
     Config cfg_;
     bool warned_30m_ = false;
@@ -34,6 +35,12 @@ private:
     bool warned_1m_ = false;
     bool shutdown_initiated_ = false;
     uint64_t poweroff_at_ms_ = 0;
+
+    // Anti-tamper clock rollback & monotonic deadline tracking
+    time_t last_wall_sec_ = 0;
+    time_t last_saved_sec_ = 0;
+    uint64_t target_curfew_mono_ms_ = 0;
+    bool rollback_detected_ = false;
 };
 
 }  // namespace blk

@@ -38,9 +38,16 @@ Blocker is a high-performance C++ system-wide content filter for Linux that pair
 - **Ultra-Lean Network & Browser Performance**:
   - Enterprise URL blocklists are trimmed to essential endpoints (~35 entries), avoiding browser startup hangs and rendering stutter caused by bloated multi-thousand entry policies.
   - Synchronous bypass in fetch/XHR hooks ensures regular browsing requests incur zero microtask overhead.
+- **Massive Embedded Adult Blocklist (StevenBlack Integration)**:
+  - Embeds over 67,000+ adult domains and keywords extracted from StevenBlack's pornography blacklist and Blocker-App.
+  - All rules are obfuscated and compiled directly into lookup byte tables (`src/charset_tables.inc`) — no plaintext adult domains exist anywhere in git history or the compiled binary strings.
 - **Night Curfew & Auto-Shutdown**:
   - Automatically powers off the PC at a user-configured time (default 12:00 AM / 00:00) and keeps it unusable until morning (default 03:00 AM).
   - Issues dynamic desktop alerts and terminal warnings at 30m, 15m, 5m, and 1m remaining to ensure plenty of time to save your work.
+- **Anti-Tamper Time Defense & Clock Rollback Detection**:
+  - Restricts system clock manipulation commands (`date -s`, `timedatectl`, `hwclock`, etc.) via dynamic library interception (`libtimeprotect.so` via `/etc/ld.so.preload`), command wrappers in `/usr/local/bin`, polkit rules, and sudoers drop-ins.
+  - Monotonic deadline guardian in `curfew.cpp`: once within 30 minutes of curfew, the shutdown deadline is anchored to monotonic hardware elapsed time (`CLOCK_MONOTONIC`).
+  - Detects clock rollback attempts against previous timestamps (`/var/lib/blocker/last_time`); if rolled back, auto-shutdown triggers strictly at the elapsed monotonic deadline regardless of wall-clock time.
 - **Tamper Resistance & Systemd Watchdogs**:
   - Rules are stored scrambled in a root-only vault (`/var/lib/blocker/vault.enc`) — no readable plain-text file to delete.
   - Systemd watchdogs (`blocker.service`, `blocker-guard.timer`, `blocker-crxserve.service`) restart killed processes within 1 second; manual `systemctl stop` is refused (`RefuseManualStop=yes`).

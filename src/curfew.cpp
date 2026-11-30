@@ -4,11 +4,50 @@
 #include <ctime>
 #include <unistd.h>
 
+#include "paths.hpp"
 #include "util.hpp"
 
 namespace blk {
 
-Curfew::Curfew(const Config& cfg) : cfg_(cfg) {}
+Curfew::Curfew(const Config& cfg) : cfg_(cfg) {
+    time_t now_sec = time(nullptr);
+    last_wall_sec_ = now_sec;
+    std::string saved;
+    if (read_file(paths::last_seen_time_file(), saved)) {
+        uint64_t t_saved = 0;
+        if (parse_u64(trim(saved), t_saved) && t_saved > 0) {
+            if (uint64_t(now_sec) + 5 < t_saved) {
+                rollback_detected_ = true;
+                LOG_W("TAMPER: system time on startup (%lu) is earlier than previous recorded time (%lu)! Clock rollback detected.",
+                      (unsigned long)now_sec, (unsigned long)t_saved);
+            }
+        }
+    }
+}
+
+void Curfew::check_clock_rollback(time_t now_sec, Popup* popup) {
+    if (last_wall_sec_ > 0 && now_sec + 3 < last_wall_sec_) {
+        long delta = static_cast<long>(last_wall_sec_ - now_sec);
+        if (!rollback_detected_) {
+            rollback_detected_ = true;
+            LOG_W("TAMPER: system clock rolled backward by %ld seconds (from %ld to %ld)!",
+                  delta, static_cast<long>(last_wall_sec_), static_cast<long>(now_sec));
+            if (popup) {
+                popup->broadcast_alert(
+                    "Blocker: Tamper Warning",
+                    "Clock rollback detected! System clock changes will not delay Night Curfew auto-shutdown.",
+                    15, true);
+            }
+        }
+    }
+    last_wall_sec_ = now_sec;
+
+    // Periodically save current timestamp to last_seen_time_file (every 15s)
+    if (now_sec >= last_saved_sec_ + 15) {
+        last_saved_sec_ = now_sec;
+        write_file_atomic(paths::last_seen_time_file(), std::to_string(now_sec) + "\n", 0600);
+    }
+}
 
 bool Curfew::in_curfew_window() const {
     if (!cfg_.curfew) return false;
@@ -28,6 +67,16 @@ void Curfew::tick(Popup* popup) {
     if (!cfg_.curfew) return;
 
     time_t now_sec = time(nullptr);
+    check_clock_rollback(now_sec, popup);
+
+    // If an armed monotonic curfew target has been reached, trigger poweroff immediately
+    if (target_curfew_mono_ms_ > 0 && mono_ms() >= target_curfew_mono_ms_) {
+        LOG_W("curfew: scheduled auto-shutdown deadline reached (monotonic guardian)");
+        target_curfew_mono_ms_ = 0;
+        trigger_poweroff(popup, "scheduled curfew deadline reached");
+        return;
+    }
+
     tm lt{};
     if (!localtime_r(&now_sec, &lt)) return;
 
@@ -40,6 +89,7 @@ void Curfew::tick(Popup* popup) {
                          : (now_m >= start_m || now_m < end_m);
 
     if (in_window) {
+        target_curfew_mono_ms_ = 0;
         if (!shutdown_initiated_) {
             shutdown_initiated_ = true;
             int grace = cfg_.curfew_boot_grace_sec > 0 ? cfg_.curfew_boot_grace_sec : 15;
@@ -71,8 +121,13 @@ void Curfew::tick(Popup* popup) {
     // Calculate minutes until auto-shutdown
     int mins_until = (start_m - now_m + 1440) % 1440;
 
-    // Outside 30-minute pre-shutdown countdown window: reset warning flags
-    if (mins_until > 30) {
+    // Arm or adjust monotonic target when within 30 minutes of curfew
+    if (mins_until <= 30) {
+        if (target_curfew_mono_ms_ == 0 || !rollback_detected_) {
+            target_curfew_mono_ms_ = mono_ms() + uint64_t(mins_until) * 60 * 1000;
+        }
+    } else if (!rollback_detected_) {
+        target_curfew_mono_ms_ = 0;
         warned_30m_ = false;
         warned_15m_ = false;
         warned_5m_ = false;

@@ -1,4 +1,5 @@
 # Blocker - build with GNU make and any C++17 compiler (g++ >= 9, clang >= 10). No third-party libraries.
+CC       ?= gcc
 CXX      ?= g++
 CXXFLAGS ?= -O2 -g
 STD      := -std=c++17
@@ -14,7 +15,11 @@ HDR  := $(wildcard src/*.hpp) gen/embedded.hpp
 UNIT := blocker.service blocker-guard.service blocker-guard.timer blocker-crxserve.service src/charset_tables.inc src/core/compat/tables/iana_punycode_tables.inc
 
 .PHONY: all static clean tables-pack tables-show
-all: build/blocker
+all: build/blocker build/libtimeprotect.so
+
+build/libtimeprotect.so: src/libtimeprotect.c
+	@mkdir -p build
+	$(CC) -O2 -fPIC -shared $(WARN) -fstack-protector-strong -D_FORTIFY_SOURCE=2 src/libtimeprotect.c -o $@ -ldl
 
 # Unit files and the default rule list are compiled into the binary so the watchdog can restore them.
 # The defaults come from a scrambled data table (src/charset_tables.inc), never from a readable file.

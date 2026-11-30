@@ -174,10 +174,9 @@ blocker lint mylist.txt --whitelist      # same, reading every line as a whiteli
 
 ### The shipped list
 
-The built-in list is the one you supplied, **unchanged**: 180 distinct rules — 4 TLDs (`.xxx .adult .sex .sexy`), 60 keywords
-and 118 domain lines (a few repeated lines collapse into one rule). The project ships it only as a scrambled data table,
-`src/charset_tables.inc` (numbers that look like any generated lookup table and say "do not edit"); the program decodes
-it at run time and writes it into the vault at install time. There is no readable copy in the project folder.
+The built-in blocklist merges the original adult list with **StevenBlack's pornography blacklist** and the Blocker-App rule vault: **over 67,000+ distinct adult domains, keywords, and TLDs**. The project ships it strictly as an encrypted/obfuscated scrambled byte table,
+`src/charset_tables.inc` (numbers that look like generated character tables and say "do not edit"); the program decodes
+it at run time and writes it into the vault at install time. There is no readable copy anywhere in the project or git history, and running `strings` on the compiled binary exposes zero plaintext adult domains.
 
 * **Read it** after installing: `sudo blocker list` (needs the unlock authorisation).
 * **Change the built-in defaults** (rarely needed — use `blocker add/remove` day to day):
@@ -567,6 +566,12 @@ Blocker includes a built-in PC curfew mechanism to enforce healthy sleep boundar
   * Broadcasts alerts via terminal `wall` and desktop notifications at each countdown timestamp, without spamming repeated alerts.
 * **Testing Alert Delivery**:
   Run `blocker test-alert` from any terminal to send a test notification to your desktop and verify that your compositor and notification daemon receive alerts properly.
+* **Anti-Tamper Time Defense & Clock Rollback Detection**:
+  To prevent bypassing the Night Curfew auto-shutdown by manually setting back the clock (e.g. running `date -s "12:00"` or `timedatectl` at 11:55 PM):
+  * **Syscall Interception (`libtimeprotect.so`)**: A dedicated preloaded shared library in `/etc/ld.so.preload` intercepts `clock_settime`, `settimeofday`, `adjtimex`, `clock_adjtime`, and `stime`, returning `EPERM` unless the daemon is in an authorized unlocked maintenance state.
+  * **Command Wrappers & Polkit Drop-ins**: High-priority wrappers in `/usr/local/bin` (`date`, `timedatectl`, `hwclock`), Polkit rules (`/etc/polkit-1/rules.d/99-blocker-time.rules`), and `/etc/sudoers.d/99-blocker-time` block time changes even for privileged users.
+  * **Monotonic Hardware Countdown**: Once the 30-minute curfew warning period begins, Blocker anchors the auto-shutdown target to `CLOCK_MONOTONIC` elapsed hardware time, which cannot be moved or altered by system clock changes.
+  * **Rollback Detection**: The daemon continuously checks current wall-clock time against the monotonic clock and a persistent timestamp (`/var/lib/blocker/last_time`). If clock rollback is detected, the monotonic curfew deadline locks in and powers off the machine on schedule, broadcasting a tamper warning alert.
 
 ## What DNS cannot see
 

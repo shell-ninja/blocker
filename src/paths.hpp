@@ -71,4 +71,15 @@ inline std::string resolv_conf() { return P("/etc/resolv.conf"); }
 inline std::string shield_dir() { return "/usr/share/blocker"; }
 inline std::string shield_ext_id_file() { return "/usr/share/blocker/shield_ext_id"; }
 
+// Time tampering protection
+inline std::string timeprotect_dir() { return P("/usr/local/lib/blocker"); }
+inline std::string timeprotect_lib() { return P("/usr/local/lib/blocker/libtimeprotect.so"); }
+inline std::string ld_so_preload() { return P("/etc/ld.so.preload"); }
+inline std::string polkit_time_rule() { return P("/etc/polkit-1/rules.d/90-blocker-time.rules"); }
+inline std::string sudoers_time_dropin() { return P("/etc/sudoers.d/90-blocker-time"); }
+inline std::string last_seen_time_file() { return P("/var/lib/blocker/last_time"); }
+inline std::string date_wrapper() { return P("/usr/local/bin/date"); }
+inline std::string timedatectl_wrapper() { return P("/usr/local/bin/timedatectl"); }
+inline std::string hwclock_wrapper() { return P("/usr/local/bin/hwclock"); }
+
 }  // namespace blk::paths
