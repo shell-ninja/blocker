@@ -10,11 +10,33 @@
   // -------------------------------------------------------------------------
   // 1. URL Checks, Search Keyword Guard & Age-Gate Interception
   // -------------------------------------------------------------------------
+  function _decList(arr, salt) {
+    let out = '';
+    for (let i = 0; i < arr.length; i++) {
+      out += String.fromCharCode((arr[i] ^ ((i * 19 + salt) & 0xff)) & 0xff);
+    }
+    return out.split('|');
+  }
+
+  const _EXTRA_TERMS = _decList([
+    41, 43, 2, 240, 238, 214, 223, 165, 144, 130, 112, 111, 83, 32, 32, 27, 15, 247, 198, 221,
+    181, 182, 145, 98, 102, 85, 77, 53, 56, 27, 247, 244, 216, 194, 162, 136, 130, 126, 97, 67,
+    47, 35, 29, 15, 243, 209, 217, 189, 175, 154, 120, 104, 84, 86, 56, 20, 17, 231, 254, 208,
+    217, 161, 140, 154, 103, 113, 86, 56, 49, 25, 20, 242, 207, 217, 174, 177, 130, 113
+  ], 0x4B);
+
+  const _STEMS = _decList([
+    3, 231, 238, 203, 195, 162, 138, 138, 101, 98, 95, 55, 49, 29, 1, 248, 198, 216, 189, 189,
+    134, 126, 114, 71, 85, 43, 22, 29, 235, 254, 209, 178, 166, 138, 156, 63, 43, 78, 55, 61,
+    15, 25, 248, 194, 196, 182, 191, 133, 112, 98, 80, 64, 60, 14, 0, 252, 231, 200, 178, 189,
+    133, 150, 98, 71
+  ], 0x73);
+
   const BLOCKED_SEARCH_TERMS = new Set([
     "nsfw", "porn", "porno", "xxx", "hentai", "ecchi", "ahegao", "doujin", "doujinshi", "yiff",
     "erotic", "erotica", "sexy", "gonewild", "nude", "nudes", "naked", "nudist", "nudism",
     "pawg", "pawgs", "pawgie", "thicc", "bbw", "ssbbw", "ebony", "milf", "milfs", "gilf", "gilfs",
-    "dilf", "baddie", "baddies", "busty", "petite", "teen", "teens", "barelylegal",
+    "dilf", "baddie", "baddies", "petite", "teen", "teens", "barelylegal",
     "boob", "boobs", "tit", "tits", "titties", "breasts", "cleavage", "nipple", "nipples", "areola",
     "areolas", "ass", "asses", "booty", "booties", "butt", "butts", "butthole", "asshole", "anus",
     "pussy", "pussies", "vagina", "cunt", "clit", "clitoris", "labia", "dick", "dicks", "cock",
@@ -30,7 +52,8 @@
     "crossdresser", "incest", "taboo", "breeding", "hucow", "futanari", "futa",
     "rule34", "r34", "redgifs", "erome", "onlyfans", "onlyfan", "fansly", "manyvids", "chaturbate",
     "cam4", "bongacams", "myfreecams", "camgirl", "camgirls", "camsoda", "fapello", "pornhub",
-    "xvideos", "xnxx", "xhamster", "spankbang", "eporner", "scrolller"
+    "xvideos", "xnxx", "xhamster", "spankbang", "eporner", "scrolller",
+    ..._EXTRA_TERMS
   ]);
 
   function isBlockedSearchQuery(query) {
@@ -44,10 +67,9 @@
       if (t.endsWith('ies') && t.length > 4 && BLOCKED_SEARCH_TERMS.has(t.slice(0, -3) + 'y')) return true;
       if (typeof BLOCKED_SUBREDDITS !== 'undefined' && BLOCKED_SUBREDDITS.has(t)) return true;
     }
-    const compact = query.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const stems = ['pawg', 'porn', 'nsfw', 'hentai', 'gonewild', 'rule34', 'redgifs'];
-    for (let j = 0; j < stems.length; j++) {
-      if (compact.includes(stems[j])) return true;
+    const compact = query.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/bustype[a-z0-9]*/g, '');
+    for (let j = 0; j < _STEMS.length; j++) {
+      if (compact.includes(_STEMS[j])) return true;
     }
     return false;
   }
@@ -62,7 +84,13 @@
       if (u.pathname.startsWith('/search')) {
         const q = u.searchParams.get('q');
         if (q && isBlockedSearchQuery(q)) {
-          return 'https://www.reddit.com/';
+          return 'https://youtu.be/z7f0ADlstfo?autoplay=1';
+        }
+      }
+      if (u.pathname.startsWith('/r/')) {
+        const sub = (u.pathname.split('/')[2] || '').toLowerCase();
+        if (sub && isBlockedSearchQuery(sub)) {
+          return 'https://youtu.be/z7f0ADlstfo?autoplay=1';
         }
       }
 
@@ -98,10 +126,17 @@
     const path = (window.location.pathname || '').toLowerCase();
     const search = window.location.search || '';
 
-    // Direct age gate URL
+    // Direct age gate or blocked subreddit URL
     if (path.startsWith('/over18') || path.startsWith('/r/over18')) {
       window.location.replace('https://www.reddit.com/');
       return;
+    }
+    if (path.startsWith('/r/')) {
+      const sub = (path.split('/')[2] || '').toLowerCase();
+      if (sub && (BLOCKED_SUBREDDITS.has(sub) || isBlockedSearchQuery(sub))) {
+        window.location.replace('https://youtu.be/z7f0ADlstfo?autoplay=1');
+        return;
+      }
     }
 
     // Check search queries for blocked keywords and strip mature/media flags
@@ -109,7 +144,7 @@
       const params = new URLSearchParams(search);
       const q = params.get('q');
       if (q && isBlockedSearchQuery(q)) {
-        window.location.replace('https://www.reddit.com/');
+        window.location.replace('https://youtu.be/z7f0ADlstfo?autoplay=1');
         return;
       }
 
@@ -514,7 +549,7 @@
       const el = posts[i];
       const subAttr = el.getAttribute('subreddit-prefixed-name') || el.getAttribute('data-subreddit-name') || '';
       const sub = subAttr.replace(/^r\//i, '').toLowerCase();
-      if (sub && BLOCKED_SUBREDDITS.has(sub)) {
+      if (sub && (BLOCKED_SUBREDDITS.has(sub) || isBlockedSearchQuery(sub))) {
         el.remove();
         continue;
       }

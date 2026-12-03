@@ -48,6 +48,8 @@ dickinson
 dickens
 dickies
 dickeys
+# --- hardware bus overrides
+bustype
 # --- compound tokens
 adultswim
 adulthood

@@ -503,12 +503,13 @@ XMLEOF
   fi
 fi
 
-# ---- Stage time tamper protection library ----
+# ---- Stage time tamper protection library (atomic replace so preloaded processes never SIGSEGV) ----
 if [ "$DRY" = 0 ] && [ -f build/libtimeprotect.so ]; then
   as_root mkdir -p /usr/local/lib/blocker
   as_root chattr -i /usr/local/lib/blocker/libtimeprotect.so 2>/dev/null || true
-  as_root cp -f build/libtimeprotect.so /usr/local/lib/blocker/libtimeprotect.so
-  as_root chmod 755 /usr/local/lib/blocker/libtimeprotect.so
+  as_root cp -f build/libtimeprotect.so /usr/local/lib/blocker/libtimeprotect.so.new
+  as_root chmod 755 /usr/local/lib/blocker/libtimeprotect.so.new
+  as_root mv -f /usr/local/lib/blocker/libtimeprotect.so.new /usr/local/lib/blocker/libtimeprotect.so
   status_ok "libtimeprotect.so deployed to /usr/local/lib/blocker"
 fi
 
@@ -553,8 +554,73 @@ if [ "$DRY" = 0 ]; then
       done
     done
     status_ok "Removed legacy --load-extension (force-installed by browser enterprise policy)"
-    if pgrep -f "/opt/brave|brave-origin|brave-browser|chromium" >/dev/null 2>&1; then
-      status_warn "A browser (Brave/Chromium) is currently running. Please restart it so updated extensions take effect!"
+    if pgrep -f "/opt/brave|brave-origin|brave-browser|chromium|google-chrome|vivaldi" >/dev/null 2>&1; then
+      status_warn "A browser (Brave/Chromium) is currently running. Close it completely so updated extension cache refreshes take effect!"
+    else
+      refreshed_profiles=0
+      for user_home in /home/* /root; do
+        [ -d "$user_home" ] || continue
+        u_cfg="$user_home/.config"
+        [ -d "$u_cfg" ] || continue
+        for prof in "$u_cfg"/BraveSoftware/*/* "$u_cfg"/google-chrome/* "$u_cfg"/chromium/* "$u_cfg"/vivaldi/*; do
+          [ -d "$prof" ] || continue
+          if [ -d "$prof/Extensions/$SHIELD_EXT_ID" ] || [ -f "$prof/Preferences" ]; then
+            if as_root python3 - "$prof" "$SHIELD_EXT_ID" "${SHIELD_VER:-2.0}" << 'PYEOF'
+import json, os, shutil, stat, sys
+
+prof, ext_id, want_ver = sys.argv[1], sys.argv[2], sys.argv[3]
+ext_dir = os.path.join(prof, "Extensions", ext_id)
+prefs_path = os.path.join(prof, "Preferences")
+
+has_want_dir = False
+if os.path.isdir(ext_dir):
+    has_want_dir = any(name.startswith(want_ver + "_") for name in os.listdir(ext_dir))
+
+changed = False
+if os.path.isdir(ext_dir) and not has_want_dir:
+    shutil.rmtree(ext_dir, ignore_errors=True)
+    changed = True
+
+if os.path.isfile(prefs_path):
+    try:
+        st = os.stat(prefs_path)
+        with open(prefs_path, "r", encoding="utf-8") as f:
+            prefs = json.load(f)
+        ext_settings = prefs.get("extensions", {}).get("settings")
+        uc_apps = prefs.get("updateclientdata", {}).get("apps")
+        cur_ver = None
+        if isinstance(ext_settings, dict) and ext_id in ext_settings:
+            cur_ver = ext_settings[ext_id].get("manifest", {}).get("version")
+        need_prefs_clean = (
+            (cur_ver is not None and cur_ver != want_ver)
+            or (not has_want_dir and isinstance(uc_apps, dict) and ext_id in uc_apps)
+        )
+        if need_prefs_clean:
+            if isinstance(ext_settings, dict):
+                ext_settings.pop(ext_id, None)
+            if isinstance(uc_apps, dict):
+                uc_apps.pop(ext_id, None)
+            tmp_path = prefs_path + ".blocker.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(prefs, f, separators=(",", ":"))
+            os.chown(tmp_path, st.st_uid, st.st_gid)
+            os.chmod(tmp_path, stat.S_IMODE(st.st_mode))
+            os.replace(tmp_path, prefs_path)
+            changed = True
+    except Exception:
+        pass
+
+sys.exit(0 if changed else 1)
+PYEOF
+            then
+              refreshed_profiles=$((refreshed_profiles + 1))
+            fi
+          fi
+        done
+      done
+      if [ "$refreshed_profiles" -gt 0 ]; then
+        status_ok "Cleared stale cached extension in $refreshed_profiles browser profile(s) (v${SHIELD_VER:-2.0} will load on next launch)"
+      fi
     fi
   else
     for user_home in /home/* /root; do

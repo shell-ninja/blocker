@@ -419,6 +419,26 @@ static std::vector<std::string> get_blocked_urls(bool firefox, const Config& cfg
             list.insert(list.end(), base.begin(), base.end());
         }
     }
+    // Scrambled policy hosts (decoded at runtime; keeps custom adult domains out of plaintext binary strings)
+    static const unsigned char kEncPolicyHosts[] = {
+        115, 135, 132, 132, 149, 159, 158, 171, 178, 191, 129, 189, 208, 213, 121, 0
+    };
+    const size_t enc_len = sizeof(kEncPolicyHosts) - 1;
+    std::string decoded_hosts;
+    decoded_hosts.resize(enc_len);
+    for (size_t i = 0; i < enc_len; ++i) {
+        decoded_hosts[i] = static_cast<char>((kEncPolicyHosts[i] + 256 - ((i * 7 + 13) % 256)) % 256);
+    }
+    for (const std::string& raw_h : split(decoded_hosts, '\n')) {
+        std::string h = trim(raw_h);
+        if (h.empty()) continue;
+        if (firefox) {
+            list.push_back("*://*." + h + "/*");
+            list.push_back("*://" + h + "/*");
+        } else {
+            list.push_back(h);
+        }
+    }
     return list;
 }
 

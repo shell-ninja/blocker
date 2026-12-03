@@ -1,17 +1,14 @@
 {
   "name": "Blocker Web Shield",
-  "version": "2.0",
+  "version": "2.3",
   "manifest_version": 3,
-  "description": "Blocker In-Page UI and Security Shield for Instagram and Reddit",
+  "description": "Blocker In-Page UI and Security Shield for Instagram, Reddit, and Search Engines",
   "permissions": [
     "cookies",
     "declarativeNetRequest"
   ],
   "host_permissions": [
-    "*://*.instagram.com/*",
-    "*://instagram.com/*",
-    "*://*.reddit.com/*",
-    "*://reddit.com/*"
+    "<all_urls>"
   ],
   "background": {
     "service_worker": "background.js"
@@ -58,6 +55,60 @@
         "*://reddit.com/*"
       ],
       "js": ["reddit_content.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "*://*.google.com/*",
+        "*://*.google.co.uk/*",
+        "*://*.google.co.in/*",
+        "*://*.google.com.bd/*",
+        "*://*.bing.com/*",
+        "*://duckduckgo.com/*",
+        "*://*.duckduckgo.com/*",
+        "*://search.brave.com/*",
+        "*://*.youtube.com/*",
+        "*://search.yahoo.com/*",
+        "*://*.startpage.com/*",
+        "*://*.ecosia.org/*",
+        "*://*.yandex.com/*",
+        "*://*.yandex.ru/*",
+        "*://*.qwant.com/*",
+        "*://x.com/*",
+        "*://twitter.com/*",
+        "*://*.pinterest.com/*",
+        "*://*.tiktok.com/*"
+      ],
+      "exclude_matches": [
+        "*://meet.google.com/*",
+        "*://mail.google.com/*",
+        "*://docs.google.com/*",
+        "*://drive.google.com/*",
+        "*://calendar.google.com/*",
+        "*://accounts.google.com/*"
+      ],
+      "js": ["search_guard.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "*://*/*"
+      ],
+      "exclude_matches": [
+        "*://meet.google.com/*",
+        "*://mail.google.com/*",
+        "*://docs.google.com/*",
+        "*://drive.google.com/*",
+        "*://calendar.google.com/*",
+        "*://accounts.google.com/*",
+        "*://github.com/*",
+        "*://*.github.com/*",
+        "*://gitlab.com/*",
+        "*://localhost/*",
+        "*://127.0.0.1/*"
+      ],
+      "js": ["page_watchdog.js"],
       "run_at": "document_start"
     }
   ]
