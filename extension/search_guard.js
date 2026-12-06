@@ -13,7 +13,9 @@
     host.startsWith('docs.') ||
     host.startsWith('drive.') ||
     host.startsWith('calendar.') ||
-    host.startsWith('accounts.')
+    host.startsWith('accounts.') ||
+    host === 'gemini.google.com' ||
+    host === 'aistudio.google.com'
   ) {
     return;
   }

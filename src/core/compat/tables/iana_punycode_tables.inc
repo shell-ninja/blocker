@@ -28,6 +28,7 @@ cambly
 camden
 camunda
 camscanner
+deacams
 scam
 # --- segment "sex" overrides
 essex
@@ -69,3 +70,9 @@ instagram.com
 *.instagram.com
 cdninstagram.com
 *.cdninstagram.com
+sourceforge.net
+*.sourceforge.net
+sf.net
+*.sf.net
+waydro.id
+*.waydro.id

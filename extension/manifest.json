@@ -1,6 +1,6 @@
 {
   "name": "Blocker Web Shield",
-  "version": "2.3",
+  "version": "2.4",
   "manifest_version": 3,
   "description": "Blocker In-Page UI and Security Shield for Instagram, Reddit, and Search Engines",
   "permissions": [
@@ -85,7 +85,9 @@
         "*://docs.google.com/*",
         "*://drive.google.com/*",
         "*://calendar.google.com/*",
-        "*://accounts.google.com/*"
+        "*://accounts.google.com/*",
+        "*://gemini.google.com/*",
+        "*://aistudio.google.com/*"
       ],
       "js": ["search_guard.js"],
       "run_at": "document_start",
@@ -102,6 +104,10 @@
         "*://drive.google.com/*",
         "*://calendar.google.com/*",
         "*://accounts.google.com/*",
+        "*://gemini.google.com/*",
+        "*://aistudio.google.com/*",
+        "*://claude.ai/*",
+        "*://chatgpt.com/*",
         "*://github.com/*",
         "*://*.github.com/*",
         "*://gitlab.com/*",

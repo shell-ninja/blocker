@@ -16,6 +16,10 @@
     host.startsWith('drive.') ||
     host.startsWith('calendar.') ||
     host.startsWith('accounts.') ||
+    host === 'gemini.google.com' ||
+    host === 'aistudio.google.com' ||
+    host === 'claude.ai' ||
+    host === 'chatgpt.com' ||
     host.endsWith('.github.com') ||
     host === 'github.com' ||
     host === 'gitlab.com'
