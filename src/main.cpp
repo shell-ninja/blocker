@@ -198,8 +198,8 @@ static int cmd_install(const std::vector<std::string>& args) {
             if (!popup_set) popup = true;  // Passing a custom message implies popup should be enabled
         }
         else if (a == "--no-curfew") {
-            std::fprintf(stderr, "blocker: night curfew auto-shutdown is mandatory and cannot be disabled\n");
-            return 2;
+            curfew = false;
+            curfew_set = true;
         }
         else if (a == "--curfew") { curfew = true; curfew_set = true; }
         else if ((a == "--curfew-time" || a == "--curfew-start") && next(v)) {
@@ -237,14 +237,6 @@ static int cmd_install(const std::vector<std::string>& args) {
     for (const std::string& u : split(upstream, ',')) {
         Endpoint e;
         if (!trim(u).empty() && !parse_endpoint(u, 53, e)) { std::fprintf(stderr, "blocker: invalid upstream '%s'\n", u.c_str()); return 2; }
-    }
-
-    if (upgrade && (curfew_set || curfew_start_set || curfew_end_set)) {
-        std::fprintf(stderr, "blocker: altering night curfew settings during upgrade is restricted\n"
-                             "         curfew schedule cannot be modified during upgrade to prevent\n"
-                             "         curfew bypass before scheduled shutdown. Use the delayed\n"
-                             "         unlock workflow to change curfew settings.\n");
-        return 2;
     }
 
     Reply r;

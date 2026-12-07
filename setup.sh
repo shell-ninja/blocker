@@ -148,7 +148,7 @@ while [ $# -gt 0 ]; do
     --install-deps) DEPS=1 ;;
     --upgrade)      UPGRADE=1 ;;
     --dry-run)      DRY=1 ;;
-    --no-curfew)    die "Disabling Night Curfew auto-shutdown is not permitted (strictly enforced policy)." ;;
+    --no-curfew)    INSTALL_ARGS+=(--no-curfew) ;;
     -h|--help)      usage; exit 0 ;;
     --)             shift; INSTALL_ARGS+=("$@"); break ;;
     *)              INSTALL_ARGS+=("$1") ;;
@@ -169,16 +169,8 @@ has_curfew_arg() {
   return 1
 }
 
-if has_arg --no-curfew; then
-  die "Disabling Night Curfew auto-shutdown is not permitted (strictly enforced policy)."
-fi
-
-if [ "$UPGRADE" = 1 ] && has_curfew_arg; then
-  die "Altering Night Curfew settings during an upgrade is restricted.\nCurfew schedule cannot be modified during upgrade (preventing curfew bypass before scheduled shutdown).\nTo change curfew hours, use the authorized delayed unlock workflow."
-fi
-
-# Night Curfew auto-shutdown is mandatory: ensure --curfew is always passed to blocker install on fresh install
-if [ "$UPGRADE" = 0 ] && ! has_arg --curfew; then
+# Default Night Curfew on fresh install unless --no-curfew is passed
+if [ "$UPGRADE" = 0 ] && ! has_arg --curfew && ! has_arg --no-curfew; then
   INSTALL_ARGS+=(--curfew)
 fi
 
@@ -311,7 +303,7 @@ if [ "$UPGRADE" = 1 ]; then
   printf " ${C_CYAN}│${C_RESET}  ${C_BOLD}Action:${C_RESET} Upgrade existing installation to blocker 1.0.0\n"
   printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Preserves existing password, custom rules, and whitelist entries${C_RESET}\n"
   printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Re-arms systemd service units and kernel-level immutable locks${C_RESET}\n"
-  printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Curfew schedule is preserved (curfew modifications restricted during upgrade)${C_RESET}\n"
+  printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Curfew schedule is preserved unless --no-curfew / --curfew-start is passed${C_RESET}\n"
   printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}• Deploys anti-tamper clock protection and StevenBlack rule tables${C_RESET}\n"
 else
   printf " ${C_CYAN}│${C_RESET}  ${C_BOLD}Install Target:${C_RESET} /usr/local/sbin/blocker (systemd service)\n"
@@ -322,7 +314,7 @@ fi
 
 if [ "$YES" = 0 ] && [ "$DRY" = 0 ]; then
   [ -t 0 ] || die "non-interactive session detected: pass --yes to confirm installation"
-  if [ "$UPGRADE" = 0 ] && ! has_arg --curfew-time && ! has_arg --curfew-start; then
+  if [ "$UPGRADE" = 0 ] && ! has_arg --no-curfew && ! has_arg --curfew-time && ! has_arg --curfew-start; then
     printf "\n"
     printf " ${C_CYAN}│${C_RESET}  ${C_BOLD}Night Curfew & Auto-Shutdown Configuration:${C_RESET} ${C_GREEN}[MANDATORY]${C_RESET}\n"
     printf " ${C_CYAN}│${C_RESET}  ${C_MUTED}Enforced: Automatically powers off PC to enforce healthy sleep. Cannot be disabled.${C_RESET}\n"
