@@ -52,6 +52,19 @@ dickeys
 # --- hardware bus overrides
 bustype
 # --- compound tokens
+bleachanime
+unixporn
+linuxporn
+foodporn
+earthporn
+spaceporn
+mapporn
+cityporn
+designporn
+architectureporn
+cableporn
+roomporn
+historyporn
 adultswim
 adulthood
 bareminerals

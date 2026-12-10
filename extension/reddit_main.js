@@ -89,7 +89,7 @@
       if (t.endsWith('s') && t.length > 3 && BLOCKED_SEARCH_TERMS.has(t.slice(0, -1))) return true;
       if (t.endsWith('ies') && t.length > 4 && BLOCKED_SEARCH_TERMS.has(t.slice(0, -3) + 'y')) return true;
     }
-    const compact = query.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/bustype[a-z0-9]*/g, '');
+    const compact = query.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/bustype[a-z0-9]*/g, '').replace(/bleach[a-z0-9]*anime/g, '').replace(/(?:unix|linux|food|earth|space|map|city|design|architecture|cable|room|history|art|car)porn/g, '');
     for (let j = 0; j < _STEMS.length; j++) {
       if (compact.includes(_STEMS[j])) return true;
     }

@@ -1,6 +1,6 @@
 {
   "name": "Blocker Web Shield",
-  "version": "2.4",
+  "version": "2.5",
   "manifest_version": 3,
   "description": "Blocker In-Page UI and Security Shield for Instagram, Reddit, and Search Engines",
   "permissions": [
