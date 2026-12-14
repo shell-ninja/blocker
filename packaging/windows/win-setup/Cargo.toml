@@ -1,0 +1,23 @@
+[package]
+name = "blocker-win-setup"
+version = "2.0.0"
+edition = "2021"
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"
+
+[dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

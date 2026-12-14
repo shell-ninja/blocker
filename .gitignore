@@ -60,3 +60,10 @@ __pycache__/
 cache.dat
 *list*.txt
 *sites*.txt
+
+# ── Rust & Tauri / Frontend ────────────────────────────────────────────────────
+target/
+ui/node_modules/
+ui/dist/
+pkgs/
+packaging/windows/win-setup/target/

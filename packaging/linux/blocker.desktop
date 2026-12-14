@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Blocker
+GenericName=DNS & Browser Shield
+Comment=Tamper-Resistant DNS & Browser Shield Control Center
+Exec=/usr/local/bin/blocker-gui
+TryExec=/usr/local/bin/blocker-gui
+Icon=blocker
+Terminal=false
+Categories=System;Security;Network;Settings;
+Keywords=blocker;dns;filter;shield;firewall;curfew;parental;security;privacy;adblock;
+StartupNotify=true
+StartupWMClass=blocker-gui

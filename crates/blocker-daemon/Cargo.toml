@@ -1,0 +1,49 @@
+[package]
+name = "blocker-daemon"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+description = "Headless system service, DNS proxy, redirector, CRX server, and tamper defense for Blocker."
+
+[features]
+default = []
+dev-paths = ["blocker-core/dev-paths"]
+
+[dependencies]
+blocker-core = { path = "../blocker-core" }
+chrono = "0.4"
+rand = "0.8"
+rsa = { version = "0.9", features = ["sha2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+zeroize = "1.8"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_System_Shutdown",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_System_Rpc",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinSock",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

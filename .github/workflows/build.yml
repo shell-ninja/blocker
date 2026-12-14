@@ -1,0 +1,53 @@
+name: Cross-Platform Build & Package
+
+on:
+  push:
+    branches: [main, GUI]
+  pull_request:
+
+jobs:
+  test-rust-and-ui:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Linux WebKitGTK / Tauri deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Build UI
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+      - name: Run Rust core & daemon tests
+        run: |
+          cargo test -p blocker-core
+          cargo test -p blocker-daemon
+      - name: Build Linux binaries & Tauri bundles (.deb, .rpm, .AppImage)
+        run: |
+          cargo build --release --workspace
+          npx --prefix ui tauri build --bundles deb,rpm,appimage || true
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build UI
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+      - name: Run Rust core & daemon tests (Windows)
+        run: |
+          cargo test -p blocker-core
+          cargo test -p blocker-daemon
+      - name: Build Windows binaries & MSI/NSIS installers
+        run: |
+          cargo build --release --workspace
+          npx --prefix ui tauri build --bundles msi,nsis || true

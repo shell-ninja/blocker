@@ -1,0 +1,30 @@
+[package]
+name = "blocker-gui"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+description = "Claymorphism Tauri v2 desktop control center and system tray for Blocker."
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+blocker-core = { path = "../crates/blocker-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
