@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AnalyticsSnapshot,
   DaemonStatus,
@@ -13,6 +13,7 @@ import { Header } from "./components/Header";
 import { AppFooter } from "./components/AppFooter";
 import { SetupView } from "./views/SetupView";
 import { LockModal } from "./components/LockModal";
+import { ShieldCheckIcon, TimerClayIcon } from "./icons/ClayIcons";
 import { InstallModal } from "./components/InstallModal";
 import { OverviewView } from "./views/OverviewView";
 import { AnalyticsView } from "./views/AnalyticsView";
@@ -38,7 +39,21 @@ const DEFAULT_LOCK: DaemonStatus["lock"] = {
   locked_out_secs: 0,
   fail_count: 0,
   description: "Locked",
+  wait_pending: false,
+  wait_ready_unix_secs: 0,
+  wait_remaining_secs: 0,
+  wait_progress_pct: 0,
+  unlocked_for_action: false,
+  unlock_window_remaining_secs: 0,
 };
+
+function fmtHms(totalSecs: number): string {
+  const s = Math.max(0, Math.floor(totalSecs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
 
 export const App: React.FC = () => {
   const [page, setPage] = useState<NavPage>("overview");
@@ -58,6 +73,7 @@ export const App: React.FC = () => {
 
   const [installOpen, setInstallOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
+  const lastCurfewWarnSeq = useRef<number>(0);
 
   const showToast = useCallback((msg: string, ok = true) => {
     setToast({ msg, ok });
@@ -80,6 +96,9 @@ export const App: React.FC = () => {
             : "light"
           : theme;
       document.documentElement.setAttribute("data-theme", resolved);
+      if (daemonOnline && installState?.configured) {
+        api.updateShieldPolicy({ theme_hint: theme === "system" ? "auto" : resolved }).catch(() => {});
+      }
     };
     apply();
     if (theme === "system") {
@@ -116,8 +135,15 @@ export const App: React.FC = () => {
         api.listRules(revealPassword),
       ]);
       if (stResp.ok && stResp.data?.kind === "Status") {
-        setStatus(stResp.data.value);
+        const st = stResp.data.value;
+        setStatus(st);
         setDaemonOnline(true);
+        const warn = st.curfew?.last_warning;
+        if (warn && warn.seq > lastCurfewWarnSeq.current) {
+          lastCurfewWarnSeq.current = warn.seq;
+          showToast(`${warn.title}: ${warn.message}`, !warn.urgent);
+          api.notifyCurfewWarning(warn.title, warn.message);
+        }
       } else {
         setDaemonOnline(false);
       }
@@ -136,15 +162,16 @@ export const App: React.FC = () => {
     refreshAll();
   }, [refreshAll]);
 
+  const lockActivePoll = Boolean(status?.lock.wait_pending || status?.lock.unlocked_for_action);
   useEffect(() => {
     if (installState && !installState.configured && !installState.daemon_running) {
       return;
     }
     const timer = setInterval(() => {
       refreshAll();
-    }, 3000);
+    }, lockActivePoll ? 1000 : 3000);
     return () => clearInterval(timer);
-  }, [installState?.configured, installState?.daemon_running, refreshAll]);
+  }, [installState?.configured, installState?.daemon_running, lockActivePoll, refreshAll]);
 
   function handleRequireLock(
     label: string,
@@ -220,6 +247,95 @@ export const App: React.FC = () => {
       <SidebarDock page={page} onSelect={setPage} status={status} />
 
       <div className="main-col">
+        {status?.lock.wait_pending && !status.lock.unlocked_for_action && (
+          <div className="top-wait-bar" data-testid="top-wait-bar">
+            <div className="top-wait-row">
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <TimerClayIcon size={24} />
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: 13.5 }}>Unlock Waiting Period</strong>
+                    <span
+                      className="tabular"
+                      data-testid="top-wait-countdown"
+                      style={{ fontSize: 15, fontWeight: 800, color: "#F59E0B" }}
+                    >
+                      {fmtHms(status.lock.wait_remaining_secs)}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                    Persists across app close &amp; shutdown ({status.lock.wait_progress_pct}% complete)
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {status.lock.have_auth && (
+                  <button
+                    type="button"
+                    className="clay-btn clay-btn-soft"
+                    style={{ padding: "6px 12px", fontSize: 11.5 }}
+                    onClick={() => setPage("settings")}
+                  >
+                    Use Password
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="clay-btn clay-btn-danger"
+                  style={{ padding: "6px 12px", fontSize: 11.5 }}
+                  data-testid="top-wait-cancel"
+                  onClick={async () => {
+                    const r = await api.cancelUnlock();
+                    showToast(r.message, r.ok);
+                    await refreshAll();
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+            <div className="top-wait-track">
+              <div
+                className="top-wait-fill"
+                style={{ width: `${Math.max(2, status.lock.wait_progress_pct)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {status?.lock.unlocked_for_action && (
+          <div className="top-wait-bar unlocked" data-testid="top-unlocked-bar">
+            <div className="top-wait-row">
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <ShieldCheckIcon size={24} />
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 800, color: "#10B981" }}>
+                    Protection Unlocked — Settings &amp; Uninstall Available
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }} className="tabular">
+                    Window closes in {fmtHms(status.lock.unlock_window_remaining_secs)}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="clay-btn clay-btn-primary"
+                style={{ padding: "7px 14px", fontSize: 12 }}
+                data-testid="top-relock-now"
+                onClick={async () => {
+                  const r = await api.relockNow();
+                  showToast(r.message, r.ok);
+                  await refreshAll();
+                }}
+              >
+                Re-Lock Now
+              </button>
+            </div>
+          </div>
+        )}
+
         <Header
           page={page}
           status={status}
@@ -245,6 +361,7 @@ export const App: React.FC = () => {
           {page === "analytics" && <AnalyticsView analytics={analytics} />}
           {page === "rules" && (
             <RulesView
+              status={status}
               rulesData={rulesData}
               onRefresh={refreshAll}
               onRequireLock={handleRequireLock}

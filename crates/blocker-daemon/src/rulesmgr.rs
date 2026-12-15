@@ -475,6 +475,39 @@ impl RulesMgr {
         self.inner.lock().unwrap().wl.authorized.clone()
     }
 
+    /// Extracts custom non-builtin user keywords (`kw:...`) and whitelist exceptions (`!...`)
+    /// so the MV3 Browser Shield syncs them without exposing built-in adult lists.
+    pub fn custom_browser_terms(&self) -> (Vec<String>, Vec<String>) {
+        let g = self.inner.lock().unwrap();
+        let default_kw_set: BTreeSet<String> = parse_text(&g.kw.defaults, false, "default_kw")
+            .rules
+            .into_iter()
+            .map(|r| r.canon())
+            .collect();
+
+        let kp = parse_text(&g.kw.authorized, false, g.kw.label);
+        let wp = parse_text(&g.wl.authorized, true, g.wl.label);
+
+        let mut kw_out = BTreeSet::new();
+        let mut wl_out = BTreeSet::new();
+
+        for r in wp.rules {
+            wl_out.insert(r.canon());
+        }
+        for r in kp.rules {
+            let c = r.canon();
+            if default_kw_set.contains(&c) {
+                continue;
+            }
+            if r.is_allow() {
+                wl_out.insert(c);
+            } else if r.kind == RuleKind::Keyword {
+                kw_out.insert(c);
+            }
+        }
+        (kw_out.into_iter().collect(), wl_out.into_iter().collect())
+    }
+
     pub fn counts(&self) -> (usize, usize, usize) {
         let g = self.inner.lock().unwrap();
         (g.blocks, g.allows, self.builtin.len())

@@ -131,19 +131,226 @@
     return _syncQueue;
   }
 
-  // Initial enforcement on extension startup and install
+  // -------------------------------------------------------------------------
+  // Ephemeral-Safe Policy Sync (chrome.storage.local + Alarms + WebNavigation)
+  // -------------------------------------------------------------------------
+  const DAEMON_API = 'http://127.0.0.1:19288';
+  const STORAGE_KEY_POLICY = 'blocker_shield_policy';
+  const STORAGE_KEY_SYNC_AT = 'blocker_shield_last_sync';
+  const SYNC_ALARM_NAME = 'blocker-policy-sync';
+
+  function toDnrUrlFilter(raw) {
+    const r = String(raw || '').trim().toLowerCase();
+    if (!r) return null;
+    if (r.startsWith('=')) {
+      return '||' + r.slice(1).replace(/\/+$/, '') + '^';
+    }
+    if (r.includes('://')) {
+      return r.replace(/^\*:\/\//, '||').replace(/^https?:\/\//, '||');
+    }
+    return '||' + r + (r.endsWith('*') ? '' : '*');
+  }
+
+  function escapeRegex(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function buildCustomDnrRules(policy) {
+    const out = [];
+    let nextId = 2000;
+    const duration = Math.max(1, Math.min(60, Number(policy.popup_duration_secs || 5)));
+
+    // 1. Whitelist overrides (priority 20 allow)
+    const wls = Array.isArray(policy.whitelist_rules) ? policy.whitelist_rules : [];
+    for (let i = 0; i < wls.length && nextId < 2400; i++) {
+      const raw = String(wls[i] || '').trim().replace(/^!/, '');
+      if (!raw || raw.startsWith('kw:')) continue;
+      const filt = toDnrUrlFilter(raw);
+      if (!filt) continue;
+      out.push({
+        id: nextId++,
+        priority: 20,
+        action: { type: 'allow' },
+        condition: {
+          urlFilter: filt,
+          resourceTypes: ['main_frame', 'sub_frame']
+        }
+      });
+    }
+
+    // 2. Explicit user URL rules (sub_frame & main_frame redirect to local Clay blocked page)
+    const urls = Array.isArray(policy.url_rules) ? policy.url_rules : [];
+    for (let i = 0; i < urls.length && nextId < 2800; i++) {
+      const raw = String(urls[i] || '').trim();
+      if (!raw || raw.startsWith('!')) continue;
+      const filt = toDnrUrlFilter(raw);
+      if (!filt) continue;
+      const dest = '/blocked.html?kind=url_rule&reason=URL+Blocked&countdown=' + duration + '&target=' + encodeURIComponent(raw);
+      out.push({
+        id: nextId++,
+        priority: 5,
+        action: { type: 'redirect', redirect: { extensionPath: dest } },
+        condition: {
+          urlFilter: filt,
+          resourceTypes: ['main_frame', 'sub_frame']
+        }
+      });
+    }
+
+    // 3. High-priority whole-word keyword search-query rules (capped safely within DNR regex limits)
+    const kws = Array.isArray(policy.keyword_rules) ? policy.keyword_rules : [];
+    let regexCount = 0;
+    for (let i = 0; i < kws.length && regexCount < 80 && nextId < 2990; i++) {
+      const raw = String(kws[i] || '').replace(/^kw:/i, '').trim().toLowerCase();
+      if (!raw || raw.startsWith('!') || raw.length < 2) continue;
+      const rx = '[?&/](?:q|oq|p|query|search_query|search|keyword|keywords|kw|wd|text|tags?)=[^&#]*(?:^|[^a-z0-9])' + escapeRegex(raw) + '(?:[^a-z0-9]|$)';
+      const dest = '/blocked.html?kind=keyword_rule&reason=Keyword+Blocked&countdown=' + duration;
+      out.push({
+        id: nextId++,
+        priority: 6,
+        action: { type: 'redirect', redirect: { extensionPath: dest } },
+        condition: {
+          regexFilter: rx,
+          isUrlFilterCaseSensitive: false,
+          resourceTypes: ['main_frame', 'sub_frame']
+        }
+      });
+      regexCount++;
+    }
+
+    return out;
+  }
+
+  async function syncCustomDnrRules(policy) {
+    if (!chrome.declarativeNetRequest) return;
+    try {
+      const existing = await chrome.declarativeNetRequest.getDynamicRules();
+      const removeRuleIds = existing
+        .filter(function(r) { return r.id >= 2000 && r.id < 3000; })
+        .map(function(r) { return r.id; });
+      const addRules = buildCustomDnrRules(policy);
+      try {
+        await chrome.declarativeNetRequest.updateDynamicRules({
+          removeRuleIds: removeRuleIds,
+          addRules: addRules
+        });
+      } catch (_) {
+        // Fallback without regex rules if a browser build enforces stricter RE2 bounds
+        const urlOnly = addRules.filter(function(r) { return !r.condition.regexFilter; });
+        await chrome.declarativeNetRequest.updateDynamicRules({
+          removeRuleIds: removeRuleIds,
+          addRules: urlOnly
+        });
+      }
+    } catch (_) {}
+  }
+
+  async function fetchAndSyncPolicy(force) {
+    const now = Date.now();
+    try {
+      if (!force && chrome.storage && chrome.storage.local) {
+        const st = await chrome.storage.local.get([STORAGE_KEY_SYNC_AT]);
+        if (st && st[STORAGE_KEY_SYNC_AT] && (now - st[STORAGE_KEY_SYNC_AT]) < 15000) {
+          return;
+        }
+      }
+      const resp = await fetch(DAEMON_API + '/api/v1/shield-policy', { cache: 'no-store' });
+      if (!resp.ok) return;
+      const policy = await resp.json();
+      if (!policy || typeof policy !== 'object') return;
+      if (chrome.storage && chrome.storage.local) {
+        const obj = {};
+        obj[STORAGE_KEY_POLICY] = policy;
+        obj[STORAGE_KEY_SYNC_AT] = now;
+        await chrome.storage.local.set(obj);
+      }
+      await syncCustomDnrRules(policy);
+    } catch (_) {}
+  }
+
+  async function reportBlockEvent(msg) {
+    try {
+      await fetch(DAEMON_API + '/api/v1/block-event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: String(msg.kind || 'browser_shield'),
+          target: String(msg.target || ''),
+          rule: msg.rule ? String(msg.rule) : null
+        })
+      });
+    } catch (_) {}
+  }
+
+  function ensureAlarm() {
+    if (chrome.alarms && chrome.alarms.create) {
+      chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 1 });
+    }
+  }
+
+  if (chrome.alarms && chrome.alarms.onAlarm) {
+    chrome.alarms.onAlarm.addListener(function(alarm) {
+      if (alarm && alarm.name === SYNC_ALARM_NAME) {
+        scanRedditCookies();
+        fetchAndSyncPolicy(true);
+      }
+    });
+  }
+
+  if (chrome.webNavigation) {
+    if (chrome.webNavigation.onCommitted) {
+      chrome.webNavigation.onCommitted.addListener(function(details) {
+        if (details && details.frameId === 0) {
+          fetchAndSyncPolicy(false);
+        }
+      });
+    }
+    if (chrome.webNavigation.onHistoryStateUpdated) {
+      chrome.webNavigation.onHistoryStateUpdated.addListener(function(details) {
+        if (details && details.frameId === 0 && details.tabId >= 0) {
+          try {
+            chrome.tabs.sendMessage(details.tabId, {
+              type: 'BLOCKER_URL_UPDATED',
+              url: details.url
+            }, function() { void chrome.runtime.lastError; });
+          } catch (_) {}
+        }
+      });
+    }
+  }
+
+  if (chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener(function(msg, _sender, sendResponse) {
+      if (!msg || typeof msg !== 'object') return false;
+      if (msg.type === 'BLOCKER_REPORT_EVENT') {
+        reportBlockEvent(msg);
+        sendResponse({ ok: true });
+        return false;
+      }
+      if (msg.type === 'BLOCKER_FORCE_SYNC') {
+        fetchAndSyncPolicy(true).then(function() { sendResponse({ ok: true }); });
+        return true;
+      }
+      return false;
+    });
+  }
+
   chrome.runtime.onInstalled.addListener(function() {
+    ensureAlarm();
     scanRedditCookies();
     syncDynamicRules();
+    fetchAndSyncPolicy(true);
   });
 
   chrome.runtime.onStartup.addListener(function() {
+    ensureAlarm();
     scanRedditCookies();
     syncDynamicRules();
+    fetchAndSyncPolicy(true);
   });
 
-  // Periodic safety sweep
-  setInterval(scanRedditCookies, 30000);
+  ensureAlarm();
   scanRedditCookies();
   syncDynamicRules();
+  fetchAndSyncPolicy(true);
 })();

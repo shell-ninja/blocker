@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import type { ConfigPatch, DaemonStatus, ThemeMode } from "../types";
 import { api } from "../api";
-import { BrowserShieldIcon, DnsGlobeIcon, SettingsGearIcon } from "../icons/ClayIcons";
+import { BrowserShieldIcon, DnsGlobeIcon, SettingsGearIcon, TrashShieldIcon } from "../icons/ClayIcons";
 
 interface SettingsViewProps {
   status: DaemonStatus | null;
@@ -36,6 +36,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [redirectUrl, setRedirectUrl] = useState(status?.redirect_url ?? "local://blocked");
   const [diagText, setDiagText] = useState<string | null>(null);
+  const [uninstallExpanded, setUninstallExpanded] = useState(false);
+  const [confirmUninstall, setConfirmUninstall] = useState(false);
+  const [uninstalling, setUninstalling] = useState(false);
+  const [unlockPwInput, setUnlockPwInput] = useState("");
+  const [unlockBusy, setUnlockBusy] = useState(false);
 
   function applySetting(patch: ConfigPatch, isLoosening: boolean, label: string) {
     if (!isLoosening) {
@@ -314,6 +319,144 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           ))}
         </div>
+      </section>
+
+      {/* Automated One-Click Uninstall / Remove Blocker Card */}
+      <section className="clay-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div className="squircle-badge" style={{ width: 46, height: 46, borderRadius: 16 }}>
+              <TrashShieldIcon size={26} />
+            </div>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>Uninstall / Remove Blocker</h2>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                Automated system teardown (DNS reset, firewall, Polkit, time guard &amp; browser policies). Requires Password or 24-hour wait.
+              </div>
+            </div>
+          </div>
+
+          {status?.lock.wait_pending && !status.lock.unlocked_for_action ? (
+            <button
+              type="button"
+              className="clay-btn clay-btn-soft"
+              disabled
+              data-testid="uninstall-waiting-btn"
+            >
+              Waiting for 24h Timer...
+            </button>
+          ) : !status?.lock.unlocked_for_action ? (
+            <button
+              type="button"
+              className="clay-btn clay-btn-danger"
+              data-testid="uninstall-open-btn"
+              onClick={() => setUninstallExpanded((v) => !v)}
+            >
+              Uninstall / Remove Blocker
+            </button>
+          ) : !confirmUninstall ? (
+            <button
+              type="button"
+              className="clay-btn clay-btn-danger"
+              data-testid="uninstall-open-confirm-btn"
+              onClick={() => setConfirmUninstall(true)}
+            >
+              Uninstall / Remove Blocker
+            </button>
+          ) : (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="clay-btn clay-btn-soft"
+                disabled={uninstalling}
+                onClick={() => setConfirmUninstall(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="clay-btn clay-btn-danger"
+                disabled={uninstalling}
+                data-testid="confirm-complete-uninstall-btn"
+                onClick={async () => {
+                  setUninstalling(true);
+                  const r = await api.uninstallBlocker();
+                  onToast(r.ok ? "Removing Blocker..." : r.message, r.ok);
+                  if (!r.ok) {
+                    setUninstalling(false);
+                  }
+                }}
+              >
+                {uninstalling ? "Removing Blocker..." : "Confirm Complete Uninstall"}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {uninstallExpanded && !status?.lock.unlocked_for_action && !status?.lock.wait_pending && (
+          <div className="clay-inset" style={{ display: "flex", flexDirection: "column", gap: 12 }} data-testid="uninstall-auth-panel">
+            <div style={{ fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+              Authorization is required before removing Blocker. Start the persistent 24-hour countdown or enter your unlock password below.
+            </div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <button
+                type="button"
+                className="clay-btn clay-btn-primary"
+                data-testid="start-wait-24h-btn"
+                onClick={async () => {
+                  const r = await api.startWait24h();
+                  onToast(r.message, r.ok);
+                  if (r.ok) {
+                    setUninstallExpanded(false);
+                    await onRefresh();
+                  }
+                }}
+              >
+                Start 24-Hour Waiting Period
+              </button>
+
+              {status?.lock.have_auth && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!unlockPwInput || unlockBusy) return;
+                    setUnlockBusy(true);
+                    try {
+                      const r = await api.unlockWithPassword(unlockPwInput);
+                      onToast(r.message, r.ok);
+                      if (r.ok) {
+                        setUnlockPwInput("");
+                        setUninstallExpanded(false);
+                        await onRefresh();
+                      }
+                    } finally {
+                      setUnlockBusy(false);
+                    }
+                  }}
+                  style={{ display: "flex", gap: 8, flex: 1, minWidth: 240 }}
+                >
+                  <input
+                    type="password"
+                    className="clay-input"
+                    placeholder="Unlock with Password..."
+                    value={unlockPwInput}
+                    onChange={(e) => setUnlockPwInput(e.target.value)}
+                    autoFocus
+                    data-testid="uninstall-pw-input"
+                  />
+                  <button
+                    type="submit"
+                    className="clay-btn clay-btn-soft"
+                    disabled={!unlockPwInput || unlockBusy}
+                    data-testid="uninstall-pw-submit"
+                  >
+                    {unlockBusy ? "Verifying..." : "Unlock"}
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

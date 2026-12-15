@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from "react";
-import type { RuleItem, RulesListResult } from "../types";
+import type { BrowserShieldPolicy, DaemonStatus, RuleItem, RulesListResult } from "../types";
 import { api } from "../api";
 import {
   AddNewIcon,
+  BrowserShieldIcon,
   CustomIcon,
   GamingIcon,
   SearchIcon,
@@ -11,8 +12,10 @@ import {
   VideoIcon,
   WhitelistHeartIcon,
 } from "../icons/ClayIcons";
+import { ClaySelect } from "../components/ClaySelect";
 
 interface RulesViewProps {
+  status: DaemonStatus | null;
   rulesData: RulesListResult | null;
   onRefresh: (password?: string) => Promise<void>;
   onRequireLock: (label: string, run: (pw?: string) => Promise<{ ok: boolean; code: string; message: string }>) => void;
@@ -20,6 +23,7 @@ interface RulesViewProps {
 }
 
 type CategoryKey = "social" | "search" | "video" | "streaming" | "gaming" | "custom" | "whitelist" | "import";
+type BrowserRuleKind = "url" | "keyword" | "whitelist";
 
 const CATEGORIES: { key: CategoryKey; label: string; icon: React.ReactNode; prefix: string }[] = [
   { key: "social", label: "Social", icon: <SocialIcon size={28} />, prefix: "" },
@@ -34,12 +38,59 @@ const CATEGORIES: { key: CategoryKey; label: string; icon: React.ReactNode; pref
 
 const CLAY_COLORS = ["#7C5CFA", "#F43F5E", "#10B981", "#38BDF8", "#F59E0B", "#EC4899"];
 
+const SHORTFORM_CONTROLS: {
+  key: keyof Pick<
+    BrowserShieldPolicy,
+    "block_youtube_shorts" | "block_facebook_reels" | "block_instagram_reels" | "block_instagram_explore"
+  >;
+  label: string;
+  desc: string;
+  icon: React.ReactNode;
+  testId: string;
+}[] = [
+  {
+    key: "block_youtube_shorts",
+    label: "YouTube Shorts",
+    desc: "Intercept /shorts routes & hide Shorts shelves while keeping normal videos intact",
+    icon: <VideoIcon size={26} />,
+    testId: "toggle-yt-shorts",
+  },
+  {
+    key: "block_facebook_reels",
+    label: "Facebook Reels",
+    desc: "Block /reel & /reels SPA routes and hide in-feed Reels shelves without breaking Messenger",
+    icon: <SocialIcon size={26} />,
+    testId: "toggle-fb-reels",
+  },
+  {
+    key: "block_instagram_reels",
+    label: "Instagram Reels",
+    desc: "Block /reels & /reel routes and trigger the 5-second Claymorphism overlay",
+    icon: <VideoIcon size={26} />,
+    testId: "toggle-ig-reels",
+  },
+  {
+    key: "block_instagram_explore",
+    label: "Instagram Explore",
+    desc: "Hide Explore tab & block /explore while keeping DMs, Home feed, and profiles",
+    icon: <SearchIcon size={26} />,
+    testId: "toggle-ig-explore",
+  },
+];
+
 export const RulesView: React.FC<RulesViewProps> = ({
+  status,
   rulesData,
   onRefresh,
   onRequireLock,
   onToast,
 }) => {
+  const policy = status?.shield_policy;
+
+  const [browserRuleKind, setBrowserRuleKind] = useState<BrowserRuleKind>("url");
+  const [browserInput, setBrowserInput] = useState("");
+  const [browserBusy, setBrowserBusy] = useState(false);
+
   const [selectedCat, setSelectedCat] = useState<CategoryKey>("custom");
   const [selectedColor, setSelectedColor] = useState<string>(CLAY_COLORS[0]);
   const [ruleInput, setRuleInput] = useState("");
@@ -60,6 +111,91 @@ export const RulesView: React.FC<RulesViewProps> = ({
     if (!q) return list;
     return list.filter((r) => r.canon.includes(q) || r.value.includes(q));
   }, [rulesData, searchQuery]);
+
+  async function toggleShortForm(
+    key: "block_youtube_shorts" | "block_facebook_reels" | "block_instagram_reels" | "block_instagram_explore",
+    label: string,
+    currentlyEnabled: boolean
+  ) {
+    if (!currentlyEnabled) {
+      setBrowserBusy(true);
+      try {
+        const res = await api.updateShieldPolicy({ [key]: true });
+        onToast(res.message, res.ok);
+        if (res.ok) await onRefresh();
+      } finally {
+        setBrowserBusy(false);
+      }
+      return;
+    }
+    onRequireLock(`Disable ${label} Blocker`, async (pw) => {
+      const res = await api.updateShieldPolicy({ [key]: false }, pw);
+      if (res.ok) await onRefresh();
+      return res;
+    });
+  }
+
+  async function handleAddBrowserRule(e: React.FormEvent) {
+    e.preventDefault();
+    const raw = browserInput.trim();
+    if (!raw) return;
+
+    if (browserRuleKind === "whitelist" || raw.startsWith("!")) {
+      const clean = raw.startsWith("!") ? raw : `!${raw}`;
+      onRequireLock(`Add Browser Whitelist Override "${clean}"`, async (pw) => {
+        const res = await api.updateShieldPolicy({ add_whitelist_rules: [clean] }, pw);
+        if (res.ok) {
+          setBrowserInput("");
+          await onRefresh();
+        }
+        return res;
+      });
+      return;
+    }
+
+    setBrowserBusy(true);
+    try {
+      const patch =
+        browserRuleKind === "keyword"
+          ? { add_keyword_rules: [raw.startsWith("kw:") ? raw : `kw:${raw}`] }
+          : { add_url_rules: [raw] };
+      const res = await api.updateShieldPolicy(patch);
+      onToast(res.message, res.ok);
+      if (res.ok) {
+        setBrowserInput("");
+        await onRefresh();
+      }
+    } finally {
+      setBrowserBusy(false);
+    }
+  }
+
+  function handleRemoveBrowserUrl(rule: string) {
+    onRequireLock(`Remove Browser URL Rule "${rule}"`, async (pw) => {
+      const res = await api.updateShieldPolicy({ remove_url_rules: [rule] }, pw);
+      if (res.ok) await onRefresh();
+      return res;
+    });
+  }
+
+  function handleRemoveBrowserKeyword(kw: string) {
+    onRequireLock(`Remove Browser Keyword Rule "${kw}"`, async (pw) => {
+      const res = await api.updateShieldPolicy({ remove_keyword_rules: [kw] }, pw);
+      if (res.ok) await onRefresh();
+      return res;
+    });
+  }
+
+  async function handleRemoveBrowserWhitelist(wl: string) {
+    setBrowserBusy(true);
+    try {
+      const res = await api.updateShieldPolicy({ remove_whitelist_rules: [wl] });
+      onToast(res.message, res.ok);
+      if (res.ok) await onRefresh();
+    } finally {
+      setBrowserBusy(false);
+    }
+  }
 
   async function handleAddRule(e: React.FormEvent) {
     e.preventDefault();
@@ -148,15 +284,222 @@ export const RulesView: React.FC<RulesViewProps> = ({
     }
   }
 
+  const browserUrls = policy?.url_rules ?? [];
+  const browserKeywords = policy?.keyword_rules ?? [];
+  const browserWhitelist = policy?.whitelist_rules ?? [];
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18, paddingBottom: 40 }}>
-      {/* Rule / Category Creator Card */}
+      {/* Short-Form & Feed Blockers Card */}
+      <section className="clay-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div className="squircle-badge" style={{ width: 46, height: 46, borderRadius: 16 }}>
+              <BrowserShieldIcon size={26} />
+            </div>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 16.5, fontWeight: 800 }}>Browser Shield: Short-Form &amp; Feed Blockers</h2>
+              <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 2 }}>
+                Applies only to your account — adult content blocking stays active for all users.
+              </div>
+            </div>
+          </div>
+
+          <span className="status-pill active" style={{ fontSize: 11 }}>
+            <span className="status-dot" />
+            <span className="tabular">{policy?.popup_duration_secs ?? 5}s Clay Overlay</span>
+          </span>
+        </div>
+
+        <div className="grid-2">
+          {SHORTFORM_CONTROLS.map((ctl) => {
+            const on = Boolean(policy?.[ctl.key]);
+            return (
+              <div
+                key={ctl.key}
+                className="clay-inset"
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+                  <div className="squircle-badge" style={{ width: 42, height: 42, borderRadius: 14 }}>
+                    {ctl.icon}
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 800 }}>{ctl.label}</div>
+                    <div style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.4, marginTop: 2 }}>
+                      {ctl.desc}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className={`clay-switch ${on ? "on" : ""}`}
+                  aria-label={`Toggle ${ctl.label}`}
+                  disabled={browserBusy}
+                  data-testid={ctl.testId}
+                  onClick={() => toggleShortForm(ctl.key, ctl.label, on)}
+                >
+                  <span className="clay-switch-thumb" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Browser URL & Keyword Rules Card */}
+      <section className="clay-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 16.5, fontWeight: 800 }}>Browser URL Patterns &amp; Keyword Shield</h2>
+            <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 2 }}>
+              Enforced in MV3 Chrome, Brave, Edge &amp; Firefox with local {policy?.popup_duration_secs ?? 5}-second Claymorphism popup (zero external redirects).
+            </div>
+          </div>
+          <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }} className="tabular">
+            Policy v{policy?.policy_version ?? 1}
+          </div>
+        </div>
+
+        <form onSubmit={handleAddBrowserRule} style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+          <div style={{ width: 190, flexShrink: 0 }}>
+            <ClaySelect
+              value={browserRuleKind}
+              ariaLabel="Browser rule type"
+              testId="browser-rule-kind"
+              options={[
+                { value: "url", label: "URL Pattern" },
+                { value: "keyword", label: "Whole-Word kw:" },
+                { value: "whitelist", label: "Whitelist (!)" },
+              ]}
+              onChange={(v) => setBrowserRuleKind(v as BrowserRuleKind)}
+            />
+          </div>
+          <input
+            className="clay-input"
+            style={{ flex: 1, minWidth: 220 }}
+            value={browserInput}
+            onChange={(e) => setBrowserInput(e.target.value)}
+            data-testid="browser-rule-input"
+            placeholder={
+              browserRuleKind === "url"
+                ? "e.g. reddit.com/r/nsfw or *://*.site.com/path/*"
+                : browserRuleKind === "keyword"
+                ? "e.g. kw:gambling (matches whole words across URL, queries & title)"
+                : "e.g. !kw:analytics or !reddit.com/r/programming"
+            }
+          />
+          <button
+            type="submit"
+            className="clay-btn clay-btn-primary"
+            disabled={browserBusy || !browserInput.trim()}
+            data-testid="add-browser-rule-btn"
+          >
+            {browserRuleKind === "whitelist" ? "Authorize Whitelist" : "Add Browser Rule"}
+          </button>
+        </form>
+
+        <div className="grid-2">
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8, color: "#7C5CFA" }}>
+              Browser URL &amp; Keyword Rules ({browserUrls.length + browserKeywords.length})
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 260, overflowY: "auto" }}>
+              {browserUrls.length === 0 && browserKeywords.length === 0 ? (
+                <div className="clay-inset" style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  No custom browser URL or keyword rules configured yet.
+                </div>
+              ) : (
+                <>
+                  {browserUrls.map((u) => (
+                    <div
+                      key={`u:${u}`}
+                      className="clay-inset"
+                      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 700, wordBreak: "break-all" }}>{u}</div>
+                        <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>url pattern</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="clay-btn clay-btn-danger"
+                        style={{ padding: "6px 12px", fontSize: 11.5, flexShrink: 0 }}
+                        onClick={() => handleRemoveBrowserUrl(u)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                  {browserKeywords.map((k) => (
+                    <div
+                      key={`k:${k}`}
+                      className="clay-inset"
+                      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 700, wordBreak: "break-all" }}>{k}</div>
+                        <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>whole-word browser keyword</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="clay-btn clay-btn-danger"
+                        style={{ padding: "6px 12px", fontSize: 11.5, flexShrink: 0 }}
+                        onClick={() => handleRemoveBrowserKeyword(k)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8, color: "#10B981" }}>
+              Browser Shield Whitelist Overrides ({browserWhitelist.length})
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 260, overflowY: "auto" }}>
+              {browserWhitelist.length === 0 ? (
+                <div className="clay-inset" style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  No custom browser whitelist exceptions.
+                </div>
+              ) : (
+                browserWhitelist.map((w) => (
+                  <div
+                    key={`w:${w}`}
+                    className="clay-inset"
+                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 700, wordBreak: "break-all" }}>{w}</div>
+                      <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>allow override (priority first)</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="clay-btn clay-btn-soft"
+                      style={{ padding: "6px 12px", fontSize: 11.5, flexShrink: 0 }}
+                      onClick={() => handleRemoveBrowserWhitelist(w)}
+                      disabled={browserBusy}
+                    >
+                      Tighten
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* DNS Rule / Category Creator Card */}
       <section className="clay-card">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: 16.5, fontWeight: 800 }}>New Rule / Shield Category</h2>
+            <h2 style={{ margin: 0, fontSize: 16.5, fontWeight: 800 }}>DNS Filter Rule / Shield Category</h2>
             <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 2 }}>
-              Adding block rules is instant. Whitelisting or removing rules activates the Lock Ratchet.
+              Adding DNS block rules is instant. Whitelisting or removing rules activates the Lock Ratchet.
             </div>
           </div>
           <span
@@ -262,11 +605,11 @@ export const RulesView: React.FC<RulesViewProps> = ({
         </form>
       </section>
 
-      {/* Search & Rule Lists */}
+      {/* Search & DNS Rule Lists */}
       <section className="clay-card">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 800 }}>Active Rules &amp; Exceptions</h3>
+            <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 800 }}>Active DNS Rules &amp; Exceptions</h3>
             <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
               {(rulesData?.total_builtin ?? 0).toLocaleString()} encrypted built-in rules active in vault
             </div>

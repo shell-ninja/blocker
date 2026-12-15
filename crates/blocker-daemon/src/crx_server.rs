@@ -5,10 +5,12 @@ use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
 use rsa::signature::{SignatureEncoding, Signer};
 use rsa::{RsaPrivateKey, RsaPublicKey};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Cursor, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -16,7 +18,12 @@ use tokio::net::TcpListener;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use blocker_core::analytics::Analytics;
+use blocker_core::shield::BrowserShieldPolicy;
 use blocker_core::{embedded, paths, vault};
+
+use crate::redirect::CLAY_BLOCK_HTML;
+use crate::rulesmgr::RulesMgr;
 
 #[derive(Default)]
 pub struct CrxServerState {
@@ -25,6 +32,66 @@ pub struct CrxServerState {
     pub crx_bytes: RwLock<Vec<u8>>,
     pub xpi_bytes: RwLock<Vec<u8>>,
     pub update_xml: RwLock<String>,
+    pub shield_policy: RwLock<BrowserShieldPolicy>,
+    pub extra_keywords: RwLock<Vec<String>>,
+    pub extra_whitelist: RwLock<Vec<String>>,
+    pub analytics: RwLock<Option<Arc<Analytics>>>,
+}
+
+impl CrxServerState {
+    pub fn set_analytics(&self, analytics: Arc<Analytics>) {
+        *self.analytics.write().unwrap() = Some(analytics);
+    }
+
+    pub fn sync_shield(&self, policy: &BrowserShieldPolicy, mgr: &RulesMgr) {
+        let (kws, wls) = mgr.custom_browser_terms();
+        *self.shield_policy.write().unwrap() = policy.clone();
+        *self.extra_keywords.write().unwrap() = kws;
+        *self.extra_whitelist.write().unwrap() = wls;
+    }
+
+    pub fn effective_policy(&self) -> BrowserShieldPolicy {
+        self.effective_policy_for_user("default")
+    }
+
+    pub fn effective_policy_for_user(&self, user_key: &str) -> BrowserShieldPolicy {
+        let mut policy = self
+            .shield_policy
+            .read()
+            .unwrap()
+            .resolve_shield_policy_for_user(user_key);
+        let extra_kws = self.extra_keywords.read().unwrap().clone();
+        let extra_wls = self.extra_whitelist.read().unwrap().clone();
+
+        let mut kws: BTreeSet<String> = policy.keyword_rules.iter().cloned().collect();
+        for k in extra_kws {
+            kws.insert(k);
+        }
+        let mut wls: BTreeSet<String> = policy.whitelist_rules.iter().cloned().collect();
+        for w in extra_wls {
+            wls.insert(w);
+        }
+        policy.keyword_rules = kws.into_iter().collect();
+        policy.whitelist_rules = wls.into_iter().collect();
+        policy
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ShieldPolicyWire {
+    #[serde(flatten)]
+    policy: BrowserShieldPolicy,
+    theme: String,
+    blocked_page_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct BlockEventPayload {
+    kind: String,
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    rule: Option<String>,
 }
 
 fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
@@ -98,6 +165,10 @@ fn build_extension_zip(assets: &[(&str, Vec<u8>)], firefox_manifest: bool) -> Re
                     .map_err(|e| format!("manifest json parse: {}", e))?;
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert(
+                        "background".to_string(),
+                        serde_json::json!({ "scripts": ["background.js"] }),
+                    );
+                    obj.insert(
                         "browser_specific_settings".to_string(),
                         serde_json::json!({
                             "gecko": {
@@ -168,7 +239,7 @@ pub fn manifest_version(assets: &[(&str, Vec<u8>)]) -> String {
             }
         }
     }
-    "2.5".to_string()
+    "2.6".to_string()
 }
 
 pub fn prepare_extension_packages(state: &CrxServerState, write_to_disk: bool) -> Result<String, String> {
@@ -222,6 +293,274 @@ pub fn prepare_extension_packages(state: &CrxServerState, write_to_disk: bool) -
     Ok(ext_id)
 }
 
+fn is_allowed_extension_origin(origin: &str) -> bool {
+    let o = origin.trim().to_ascii_lowercase();
+    o.starts_with("chrome-extension://")
+        || o.starts_with("moz-extension://")
+        || o.starts_with("http://127.0.0.1")
+        || o.starts_with("http://localhost")
+}
+
+fn split_headers_body(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        return Some((&raw[..pos], &raw[pos + 4..]));
+    }
+    if let Some(pos) = raw.windows(2).position(|w| w == b"\n\n") {
+        return Some((&raw[..pos], &raw[pos + 2..]));
+    }
+    None
+}
+
+fn sanitize_event_target(kind: &str, target: &str) -> String {
+    let t = target.trim();
+    if kind == "keyword_rule" {
+        // Never persist search query terms into analytics history
+        if let Some(host_only) = t.split(['/', '?', '#']).next() {
+            if !host_only.is_empty() {
+                return format!("{} (keyword)", host_only.chars().take(64).collect::<String>());
+            }
+        }
+        return "search_keyword".to_string();
+    }
+    t.chars().take(120).collect()
+}
+
+
+fn is_loopback_proc_ip(ip_hex: &str, ipv6: bool) -> bool {
+    if !ipv6 {
+        if let Ok(val) = u32::from_str_radix(ip_hex, 16) {
+            return Ipv4Addr::from(val.to_ne_bytes()).is_loopback();
+        }
+        return false;
+    }
+    if ip_hex.len() != 32 {
+        return false;
+    }
+    let mut bytes = [0u8; 16];
+    for i in 0..4 {
+        let Ok(w) = u32::from_str_radix(&ip_hex[i * 8..(i + 1) * 8], 16) else {
+            return false;
+        };
+        bytes[i * 4..(i + 1) * 4].copy_from_slice(&w.to_ne_bytes());
+    }
+    let addr = Ipv6Addr::from(bytes);
+    addr.is_loopback() || addr.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+}
+
+fn parse_proc_addr_port(tok: &str) -> Option<(&str, u16)> {
+    let (ip_hex, port_hex) = tok.split_once(':')?;
+    let port = u16::from_str_radix(port_hex, 16).ok()?;
+    Some((ip_hex, port))
+}
+
+/// Parses `/proc/net/tcp` or `/proc/net/tcp6` and returns ONLY the client-side socket's `uid`
+/// (where `local_addr` is loopback:client_port and `rem_addr` is loopback:server_port).
+pub fn parse_proc_net_tcp_client_uid(
+    proc_tcp_content: &str,
+    client_port: u16,
+    server_port: u16,
+    ipv6: bool,
+) -> Option<u32> {
+    for line in proc_tcp_content.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 8 {
+            continue;
+        }
+        let Some((local_ip, local_port)) = parse_proc_addr_port(cols[1]) else {
+            continue;
+        };
+        let Some((rem_ip, rem_port)) = parse_proc_addr_port(cols[2]) else {
+            continue;
+        };
+        if local_port == client_port
+            && rem_port == server_port
+            && is_loopback_proc_ip(local_ip, ipv6)
+            && is_loopback_proc_ip(rem_ip, ipv6)
+        {
+            if let Ok(uid) = cols[7].parse::<u32>() {
+                return Some(uid);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn lookup_loopback_peer_uid(peer_addr: SocketAddr, server_port: u16) -> Option<u32> {
+    if !peer_addr.ip().is_loopback() {
+        return None;
+    }
+    let path = if peer_addr.is_ipv6() {
+        "/proc/net/tcp6"
+    } else {
+        "/proc/net/tcp"
+    };
+    let text = fs::read_to_string(path).ok()?;
+    parse_proc_net_tcp_client_uid(&text, peer_addr.port(), server_port, peer_addr.is_ipv6())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn lookup_loopback_peer_uid(_peer_addr: SocketAddr, _server_port: u16) -> Option<u32> {
+    None
+}
+
+fn user_key_for_peer(peer_addr: Option<SocketAddr>) -> String {
+    match peer_addr.and_then(|addr| lookup_loopback_peer_uid(addr, 19288)) {
+        Some(uid) => format!("uid:{}", uid),
+        None => "default".to_string(),
+    }
+}
+
+pub fn handle_http_request(st: &CrxServerState, raw_req: &[u8]) -> (Vec<u8>, bool) {
+    handle_http_request_for_user(st, raw_req, "default")
+}
+
+pub fn handle_http_request_for_user(st: &CrxServerState, raw_req: &[u8], user_key: &str) -> (Vec<u8>, bool) {
+    let Some((hdr_bytes, body_bytes)) = split_headers_body(raw_req) else {
+        return (
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Request"
+                .to_vec(),
+            false,
+        );
+    };
+
+    let hdr_str = String::from_utf8_lossy(hdr_bytes);
+    let mut lines = hdr_str.lines();
+    let first_line = lines.next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_ascii_uppercase();
+    let raw_target = parts.next().unwrap_or("/");
+    let path = raw_target.split('?').next().unwrap_or(raw_target);
+
+    let mut origin: Option<String> = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("Origin") {
+                origin = Some(v.trim().to_string());
+            }
+        }
+    }
+
+    let is_api = path.starts_with("/api/v1/");
+    let mut cors_header = String::new();
+    if is_api {
+        if let Some(ref orig) = origin {
+            if !is_allowed_extension_origin(orig) {
+                let msg = b"Forbidden origin\n";
+                let head = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    msg.len()
+                );
+                let mut out = head.into_bytes();
+                out.extend_from_slice(msg);
+                return (out, false);
+            }
+            cors_header = format!(
+                "Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n",
+                orig
+            );
+        } else {
+            cors_header = "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n".to_string();
+        }
+        if method == "OPTIONS" {
+            let head = format!(
+                "HTTP/1.1 204 No Content\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n",
+                cors_header
+            );
+            return (head.into_bytes(), true);
+        }
+    }
+
+    let (status, content_type, body): (&str, &str, Vec<u8>) = match (method.as_str(), path) {
+        ("GET" | "HEAD", "/shield.crx") => (
+            "200 OK",
+            "application/x-chrome-extension",
+            st.crx_bytes.read().unwrap().clone(),
+        ),
+        ("GET" | "HEAD", "/shield.xpi") => (
+            "200 OK",
+            "application/x-xpinstall",
+            st.xpi_bytes.read().unwrap().clone(),
+        ),
+        ("GET" | "HEAD", "/shield_update.xml") => (
+            "200 OK",
+            "application/xml; charset=utf-8",
+            st.update_xml.read().unwrap().as_bytes().to_vec(),
+        ),
+        ("GET" | "HEAD", "/blocked") => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            CLAY_BLOCK_HTML.as_bytes().to_vec(),
+        ),
+        ("GET" | "HEAD", "/ping") => ("200 OK", "text/plain", b"ok\n".to_vec()),
+        ("GET" | "HEAD", "/api/v1/shield-policy") => {
+            let eff = st.effective_policy_for_user(user_key);
+            let theme = eff.theme_hint.clone();
+            let wire = ShieldPolicyWire {
+                policy: eff,
+                theme,
+                blocked_page_url: "http://127.0.0.1:19288/blocked".to_string(),
+            };
+            let json = serde_json::to_vec(&wire).unwrap_or_else(|_| b"{}".to_vec());
+            ("200 OK", "application/json; charset=utf-8", json)
+        }
+        ("POST", "/api/v1/block-event") => {
+            if body_bytes.len() > 8192 {
+                (
+                    "413 Payload Too Large",
+                    "application/json; charset=utf-8",
+                    br#"{"ok":false,"error":"payload too large"}"#.to_vec(),
+                )
+            } else if let Ok(ev) = serde_json::from_slice::<BlockEventPayload>(body_bytes) {
+                let target = sanitize_event_target(&ev.kind, &ev.target);
+                let _ = ev.rule;
+                if let Some(ref ana) = *st.analytics.read().unwrap() {
+                    ana.record_browser_block_event(&ev.kind, &target);
+                }
+                (
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    br#"{"ok":true}"#.to_vec(),
+                )
+            } else {
+                (
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"ok":false,"error":"invalid json"}"#.to_vec(),
+                )
+            }
+        }
+        _ => ("404 Not Found", "text/plain", b"Not Found\n".to_vec()),
+    };
+
+    let head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{}Connection: close\r\n\r\n",
+        status,
+        content_type,
+        body.len(),
+        cors_header
+    );
+    let mut out = head.into_bytes();
+    if method != "HEAD" {
+        out.extend_from_slice(&body);
+    }
+    (out, true)
+}
+
+fn parse_content_length(hdr_bytes: &[u8]) -> usize {
+    let hdr = String::from_utf8_lossy(hdr_bytes);
+    for line in hdr.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("Content-Length") {
+                if let Ok(n) = v.trim().parse::<usize>() {
+                    return n.min(16384);
+                }
+            }
+        }
+    }
+    0
+}
+
 pub async fn start_crx_server(state: Arc<CrxServerState>) -> Result<(), String> {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 19288);
     let listener = TcpListener::bind(addr)
@@ -231,58 +570,49 @@ pub async fn start_crx_server(state: Arc<CrxServerState>) -> Result<(), String> 
 
     tokio::spawn(async move {
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
+            let Ok((mut stream, peer_addr)) = listener.accept().await else {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 continue;
             };
             let st = state.clone();
+            let user_key = user_key_for_peer(Some(peer_addr));
             tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                let Ok(Ok(n)) = tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    stream.read(&mut buf),
-                )
-                .await
-                else {
-                    return;
-                };
-                if n == 0 {
+                let mut raw = Vec::with_capacity(2048);
+                let mut chunk = [0u8; 2048];
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                let mut expected_total: Option<usize> = None;
+
+                while raw.len() < 24576 {
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    match tokio::time::timeout(deadline - now, stream.read(&mut chunk)).await {
+                        Ok(Ok(0)) => break,
+                        Ok(Ok(n)) => {
+                            raw.extend_from_slice(&chunk[..n]);
+                            if expected_total.is_none() {
+                                if let Some((hdr, body)) = split_headers_body(&raw) {
+                                    let cl = parse_content_length(hdr);
+                                    let hdr_len = raw.len() - body.len();
+                                    expected_total = Some(hdr_len + cl);
+                                }
+                            }
+                            if let Some(need) = expected_total {
+                                if raw.len() >= need {
+                                    break;
+                                }
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                if raw.is_empty() {
                     return;
                 }
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req.lines().next().unwrap_or("");
-                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
-
-                let (status, content_type, body): (&str, &str, Vec<u8>) = match path {
-                    "/shield.crx" => (
-                        "200 OK",
-                        "application/x-chrome-extension",
-                        st.crx_bytes.read().unwrap().clone(),
-                    ),
-                    "/shield.xpi" => (
-                        "200 OK",
-                        "application/x-xpinstall",
-                        st.xpi_bytes.read().unwrap().clone(),
-                    ),
-                    "/shield_update.xml" => (
-                        "200 OK",
-                        "application/xml; charset=utf-8",
-                        st.update_xml.read().unwrap().as_bytes().to_vec(),
-                    ),
-                    "/ping" => ("200 OK", "text/plain", b"ok\n".to_vec()),
-                    _ => ("404 Not Found", "text/plain", b"Not Found\n".to_vec()),
-                };
-
-                let head = format!(
-                    "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                    status,
-                    content_type,
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes()).await;
-                if !first_line.starts_with("HEAD ") {
-                    let _ = stream.write_all(&body).await;
-                }
+                let (resp, _) = handle_http_request_for_user(&st, &raw, &user_key);
+                let _ = stream.write_all(&resp).await;
+                let _ = stream.shutdown().await;
             });
         }
     });

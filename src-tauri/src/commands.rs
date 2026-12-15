@@ -2,7 +2,9 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Command;
 
+use blocker_core::curfew::CurfewPatch;
 use blocker_core::ipc::{ConfigPatch, IpcRequest, IpcResponse};
+use blocker_core::shield::BrowserShieldPatch;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
@@ -184,11 +186,77 @@ pub async fn cancel_unlock() -> Result<IpcResponse, String> {
 }
 
 #[tauri::command]
+pub async fn start_wait_24h() -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::StartWait24h).await
+}
+
+#[tauri::command]
+pub async fn unlock_with_password(password: String) -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::UnlockWithPassword { password }).await
+}
+
+#[tauri::command]
+pub async fn relock_now() -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::RelockNow).await
+}
+
+#[tauri::command]
+pub async fn uninstall_blocker(
+    app: AppHandle,
+    password: Option<String>,
+) -> Result<IpcResponse, String> {
+    let res = call_daemon(IpcRequest::Uninstall { password }).await?;
+    if res.ok {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            app.exit(0);
+        });
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 pub async fn update_config(
     patch: ConfigPatch,
     password: Option<String>,
 ) -> Result<IpcResponse, String> {
     call_daemon(IpcRequest::UpdateConfig { patch, password }).await
+}
+
+#[tauri::command]
+pub async fn get_shield_policy() -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::GetShieldPolicy).await
+}
+
+#[tauri::command]
+pub async fn update_shield_policy(
+    patch: BrowserShieldPatch,
+    password: Option<String>,
+) -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::UpdateShieldPolicy { patch, password }).await
+}
+
+#[tauri::command]
+pub async fn get_curfew_config() -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::GetCurfewConfig).await
+}
+
+#[tauri::command]
+pub async fn update_curfew(
+    patch: CurfewPatch,
+    password: Option<String>,
+) -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::UpdateCurfew { patch, password }).await
+}
+
+#[tauri::command]
+pub async fn notify_curfew_warning(
+    app: AppHandle,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    let _ = app.notification().builder().title(title).body(body).show();
+    Ok(())
 }
 
 #[tauri::command]

@@ -1,18 +1,33 @@
 {
   "name": "Blocker Web Shield",
-  "version": "2.5",
+  "version": "2.6",
   "manifest_version": 3,
-  "description": "Blocker In-Page UI and Security Shield for Instagram, Reddit, and Search Engines",
+  "description": "Blocker URL, Keyword, Short-Form Video, and Safe-Search Web Shield",
   "permissions": [
+    "alarms",
     "cookies",
-    "declarativeNetRequest"
+    "declarativeNetRequest",
+    "storage",
+    "webNavigation"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "<all_urls>",
+    "http://127.0.0.1:19288/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "blocked.html",
+        "blocked.js"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
   "declarative_net_request": {
     "rule_resources": [
       {
@@ -25,19 +40,31 @@
   "content_scripts": [
     {
       "matches": [
+        "*://*.youtube.com/*",
         "*://*.instagram.com/*",
-        "*://instagram.com/*"
+        "*://instagram.com/*",
+        "*://*.facebook.com/*",
+        "*://facebook.com/*"
       ],
-      "js": ["instagram_main.js"],
+      "js": [
+        "spa_hook_main.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
       "matches": [
+        "*://*.youtube.com/*",
         "*://*.instagram.com/*",
-        "*://instagram.com/*"
+        "*://instagram.com/*",
+        "*://*.facebook.com/*",
+        "*://facebook.com/*"
       ],
-      "js": ["instagram_content.js"],
+      "js": [
+        "shield_matcher.js",
+        "shield_popup.js",
+        "shortform_shield.js"
+      ],
       "run_at": "document_start"
     },
     {
@@ -45,7 +72,9 @@
         "*://*.reddit.com/*",
         "*://reddit.com/*"
       ],
-      "js": ["reddit_main.js"],
+      "js": [
+        "reddit_main.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
@@ -54,7 +83,11 @@
         "*://*.reddit.com/*",
         "*://reddit.com/*"
       ],
-      "js": ["reddit_content.js"],
+      "js": [
+        "shield_matcher.js",
+        "shield_popup.js",
+        "reddit_content.js"
+      ],
       "run_at": "document_start"
     },
     {
@@ -89,7 +122,9 @@
         "*://gemini.google.com/*",
         "*://aistudio.google.com/*"
       ],
-      "js": ["search_guard.js"],
+      "js": [
+        "search_guard.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
@@ -114,7 +149,11 @@
         "*://localhost/*",
         "*://127.0.0.1/*"
       ],
-      "js": ["page_watchdog.js"],
+      "js": [
+        "shield_matcher.js",
+        "shield_popup.js",
+        "page_watchdog.js"
+      ],
       "run_at": "document_start"
     }
   ]

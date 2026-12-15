@@ -134,7 +134,8 @@ fn redirect_responses_support_external_302_and_local_clay_page() {
 #[cfg(feature = "dev-paths")]
 #[test]
 fn ipc_ratchet_rulesmgr_and_vault_roundtrip() {
-    use std::sync::Mutex;
+    use std::sync::{Mutex, RwLock};
+    use blocker_core::shield::BrowserShieldPolicy;
     use std::time::Instant;
     use blocker_core::config::LockMode;
     use blocker_core::curfew::Curfew;
@@ -180,6 +181,7 @@ fn ipc_ratchet_rulesmgr_and_vault_roundtrip() {
         redirect_state: redir_state,
         crx_state: Arc::new(CrxServerState::default()),
         analytics,
+        shield_policy: RwLock::new(BrowserShieldPolicy::default()),
         started_at: Instant::now(),
         shutdown_tx: tx,
     };
@@ -207,16 +209,16 @@ fn ipc_ratchet_rulesmgr_and_vault_roundtrip() {
         other => panic!("unexpected check payload: {:?}", other),
     }
 
-    // 3. Loosening (RemoveRules / UpdateConfig disabling SafeSearch) is gated while locked
+    // 3. Loosening without authorization is rejected with ERR_LOCKED
     let (r_rem_locked, _) = handle_json_request(
         &ctx,
         IpcRequest::RemoveRules {
             canons: vec!["distraction-test.example".to_string()],
-            password: Some("TestPass123".to_string()),
+            password: None,
         },
     );
     assert!(!r_rem_locked.ok);
-    assert_eq!(r_rem_locked.code, "LOCKED");
+    assert_eq!(r_rem_locked.code, "ERR_LOCKED");
 
     let (r_cfg_loosen, _) = handle_json_request(
         &ctx,
@@ -225,11 +227,11 @@ fn ipc_ratchet_rulesmgr_and_vault_roundtrip() {
                 safesearch: Some(false),
                 ..Default::default()
             },
-            password: Some("TestPass123".to_string()),
+            password: None,
         },
     );
     assert!(!r_cfg_loosen.ok);
-    assert_eq!(r_cfg_loosen.code, "LOCKED");
+    assert_eq!(r_cfg_loosen.code, "ERR_LOCKED");
 
     // 4. Request unlock and advance monotonic clock past 15s delay
     let (r_req, _) = handle_json_request(
@@ -269,5 +271,180 @@ fn ipc_ratchet_rulesmgr_and_vault_roundtrip() {
     let vault_bytes = std::fs::read(blocker_core::paths::keywords()).unwrap();
     assert!(vault_bytes.starts_with(b"BGCM1"));
 
+
+    // 8. BrowserShieldPolicy & CurfewPatch asymmetric Lock Ratchet over IPC
+    use blocker_core::curfew::{CurfewActionMode, CurfewPatch};
+    use blocker_core::shield::BrowserShieldPatch;
+
+    // Adding YT shorts ON and URL rule is instant without password
+    let (r_sp_tight, _) = handle_json_request(
+        &ctx,
+        IpcRequest::UpdateShieldPolicy {
+            patch: BrowserShieldPatch {
+                block_youtube_shorts: Some(true),
+                add_url_rules: Some(vec!["reddit.com/r/nsfw".to_string()]),
+                ..Default::default()
+            },
+            password: None,
+        },
+    );
+    assert!(r_sp_tight.ok, "tightening shield failed: {}", r_sp_tight.message);
+
+    // Wait out window closure by ticking past remaining window so ratchet locks again
+    lock.relock_now();
+    assert!(!lock.window_open());
+
+    // Starting countdown curfew timer is instant without password
+    let (r_timer_start, _) = handle_json_request(
+        &ctx,
+        IpcRequest::UpdateCurfew {
+            patch: CurfewPatch {
+                start_timer_mins: Some(45),
+                action_mode: Some(CurfewActionMode::Shutdown),
+                ..Default::default()
+            },
+            password: None,
+        },
+    );
+    assert!(r_timer_start.ok, "starting curfew timer failed: {}", r_timer_start.message);
+
+    // Turning OFF YT shorts or cancelling active curfew timer is LOCKED while ratchet is closed!
+    let (r_sp_loose, _) = handle_json_request(
+        &ctx,
+        IpcRequest::UpdateShieldPolicy {
+            patch: BrowserShieldPatch {
+                block_youtube_shorts: Some(false),
+                ..Default::default()
+            },
+            password: None,
+        },
+    );
+    assert!(!r_sp_loose.ok);
+    assert_eq!(r_sp_loose.code, "ERR_LOCKED");
+
+    let (r_curfew_cancel, _) = handle_json_request(
+        &ctx,
+        IpcRequest::UpdateCurfew {
+            patch: CurfewPatch {
+                cancel_timer: Some(true),
+                ..Default::default()
+            },
+            password: None,
+        },
+    );
+    assert!(!r_curfew_cancel.ok);
+    assert_eq!(r_curfew_cancel.code, "ERR_LOCKED");
+
     let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+
+#[test]
+fn crx_http_shield_api_cors_and_firefox_private_browsing_policy() {
+    use blocker_core::shield::BrowserShieldPolicy;
+    use blocker_daemon::crx_server::{handle_http_request, prepare_extension_packages, CrxServerState};
+    use blocker_daemon::protect_linux::policy_json;
+
+    // 1. Verify Firefox enterprise policy includes force_installed AND private_browsing: true
+    let cfg = Config::default();
+    let ff_policy_raw = policy_json(true, &cfg);
+    let ff_json: serde_json::Value = serde_json::from_str(&ff_policy_raw).unwrap();
+    let ext_cfg = &ff_json["policies"]["ExtensionSettings"]["blocker-shield@blocker.local"];
+    assert_eq!(ext_cfg["installation_mode"], "force_installed");
+    assert_eq!(ext_cfg["private_browsing"], true);
+
+    // 2. Verify CRX3 / XPI packager embeds new MV3 shield scripts & blocked.html
+    let crx_state = CrxServerState::default();
+    let ext_id = prepare_extension_packages(&crx_state, false).expect("pack extension");
+    assert_eq!(ext_id.len(), 32);
+    let xpi = crx_state.xpi_bytes.read().unwrap().clone();
+    let cur = std::io::Cursor::new(xpi);
+    let mut zr = zip::ZipArchive::new(cur).unwrap();
+    for asset in ["manifest.json", "blocked.html", "blocked.js", "shield_matcher.js", "shield_popup.js", "shortform_shield.js"] {
+        assert!(zr.by_name(asset).is_ok(), "missing asset {} inside XPI", asset);
+    }
+
+    // 3. Verify GET /api/v1/shield-policy + extension CORS + untrusted origin rejection
+    let ana = Arc::new(Analytics::new());
+    crx_state.set_analytics(ana.clone());
+    let mut pol = BrowserShieldPolicy::default();
+    pol.per_user_feed_prefs.insert(
+        "default".to_string(),
+        blocker_core::shield::UserFeedBlockingPrefs {
+            block_youtube_shorts: true,
+            ..Default::default()
+        },
+    );
+    pol.url_rules.push("reddit.com/r/nsfw".to_string());
+    pol.keyword_rules.push("kw:clickbait".to_string());
+    *crx_state.shield_policy.write().unwrap() = pol;
+
+    let ext_get = b"GET /api/v1/shield-policy HTTP/1.1\r\nHost: 127.0.0.1:19288\r\nOrigin: chrome-extension://abcdefghijklmnopabcdefghijklmnop\r\n\r\n";
+    let (resp_ok, ok_flag) = handle_http_request(&crx_state, ext_get);
+    assert!(ok_flag);
+    let resp_str = String::from_utf8(resp_ok).unwrap();
+    assert!(resp_str.starts_with("HTTP/1.1 200 OK"));
+    assert!(resp_str.contains("Cache-Control: no-store"));
+    assert!(resp_str.contains("Access-Control-Allow-Origin: chrome-extension://"));
+    assert!(resp_str.contains("\"block_youtube_shorts\":true"));
+    assert!(resp_str.contains("reddit.com/r/nsfw"));
+
+    let (resp_other, other_flag) =
+        blocker_daemon::crx_server::handle_http_request_for_user(&crx_state, ext_get, "uid:1001");
+    assert!(other_flag);
+    let other_str = String::from_utf8(resp_other).unwrap();
+    assert!(other_str.contains("\"block_youtube_shorts\":false"));
+    assert!(other_str.contains("reddit.com/r/nsfw"));
+    assert!(other_str.contains("kw:clickbait"));
+
+    let bad_get = b"GET /api/v1/shield-policy HTTP/1.1\r\nHost: 127.0.0.1:19288\r\nOrigin: https://untrusted.example\r\n\r\n";
+    let (resp_bad, bad_flag) = handle_http_request(&crx_state, bad_get);
+    assert!(!bad_flag);
+    assert!(String::from_utf8(resp_bad).unwrap().starts_with("HTTP/1.1 403 Forbidden"));
+
+    // 4. Verify POST /api/v1/block-event records into analytics.rs
+    let ev_body = br#"{"kind":"youtube_shorts","target":"youtube.com/shorts/xyz","rule":"block_youtube_shorts"}"#;
+    let ev_req = format!(
+        "POST /api/v1/block-event HTTP/1.1\r\nHost: 127.0.0.1:19288\r\nOrigin: moz-extension://1234-5678\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        ev_body.len()
+    );
+    let mut full_req = ev_req.into_bytes();
+    full_req.extend_from_slice(ev_body);
+    let (resp_ev, _) = handle_http_request(&crx_state, &full_req);
+    assert!(String::from_utf8(resp_ev).unwrap().starts_with("HTTP/1.1 200 OK"));
+    let snap = ana.snapshot();
+    assert_eq!(snap.breakdown.browser_watchdog_kicks, 1);
+    assert_eq!(snap.blocked_today, 1);
+    assert!(snap.recent_events[0].action == "youtube_shorts");
+
+    // 5. Verify engine force_sinkhole cuts DNS resolution cleanly during LockAndCutNetwork
+    let redir_state = Arc::new(RedirectorState::new("local://blocked".to_string()));
+    let eng = DnsEngine::new(cfg, ana, Some(redir_state), None);
+    let rs = blocker_core::rules::RuleSet::build(&[], &[]);
+    eng.set_rules(rs);
+    eng.set_force_sinkhole(true);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let q = blocker_core::dns::make_query("wikipedia.org", blocker_core::dns::T_A, 0x2222).unwrap();
+        let rep = eng.handle(&q, false).await.unwrap();
+        let addrs = blocker_core::dns::extract_addrs(&rep, blocker_core::dns::T_A);
+        assert_eq!(addrs.len(), 1);
+        assert_eq!(addrs[0].data, vec![0, 0, 0, 0]);
+    });
+}
+
+
+#[test]
+fn proc_net_tcp_parser_resolves_client_row_uid_and_ignores_root_server_row() {
+    use blocker_daemon::crx_server::parse_proc_net_tcp_client_uid;
+
+    // 19288 = 0x4B58; client ephemeral port 50354 = 0xC4B2; loopback 127.0.0.1 = 0100007F (LE)
+    let sample_proc_tcp = "\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:4B58 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1001 1 00000000 100 0 0 10 0
+   1: 0100007F:4B58 0100007F:C4B2 01 00000000:00000000 00:00000000 00000000     0        0 1002 1 00000000 20 4 30 10 -1
+   2: 0100007F:C4B2 0100007F:4B58 01 00000000:00000000 00:00000000 00000000  1001        0 1003 1 00000000 20 4 30 10 -1
+";
+    let uid = parse_proc_net_tcp_client_uid(sample_proc_tcp, 50354, 19288, false);
+    assert_eq!(uid, Some(1001), "must select browser client socket UID (1001), not root server socket (0)");
 }

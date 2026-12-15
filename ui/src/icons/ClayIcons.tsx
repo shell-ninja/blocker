@@ -559,3 +559,53 @@ export const SettingsGearIcon: React.FC<ClayIconProps> = ({ size = 24, className
     </svg>
   );
 };
+
+
+export const TimerClayIcon: React.FC<ClayIconProps> = ({ size = 28, className }) => {
+  const uid = useId().replace(/:/g, "");
+  return (
+    <svg width={size} height={size} viewBox="0 0 40 40" className={className} fill="none">
+      <defs>
+        <radialGradient id={`tm_bg_${uid}`} cx="32%" cy="28%" r="72%">
+          <stop offset="0%" stopColor="#FDE68A" />
+          <stop offset="50%" stopColor="#FB7185" />
+          <stop offset="100%" stopColor="#E11D48" />
+        </radialGradient>
+        <filter id={`tm_flt_${uid}`} x="-15%" y="-12%" width="130%" height="135%">
+          <feDropShadow dx="0" dy="3" stdDeviation="2.2" floodColor="#E11D48" floodOpacity="0.28" />
+        </filter>
+      </defs>
+      <g filter={`url(#tm_flt_${uid})`}>
+        <rect x="16" y="4.2" width="8" height="3.2" rx="1.6" fill="#A855F7" />
+        <circle cx="20" cy="21.5" r="13" fill={`url(#tm_bg_${uid})`} />
+        <ellipse cx="15" cy="15" rx="5" ry="2.8" transform="rotate(-24 15 15)" fill="#FFFFFF" opacity="0.35" />
+        <circle cx="20" cy="21.5" r="9" fill="#FFFFFF" fillOpacity="0.22" />
+        <path d="M20 15.5v6.2l4.2 2.4" stroke="#FFFFFF" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+      </g>
+    </svg>
+  );
+};
+
+
+export const TrashShieldIcon: React.FC<ClayIconProps> = ({ size = 28, className }) => {
+  const uid = useId().replace(/:/g, "");
+  return (
+    <svg width={size} height={size} viewBox="0 0 40 40" className={className} fill="none">
+      <defs>
+        <linearGradient id={`tr_bg_${uid}`} x1="6" y1="4" x2="34" y2="36" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FDA4AF" />
+          <stop offset="50%" stopColor="#FB7185" />
+          <stop offset="100%" stopColor="#E11D48" />
+        </linearGradient>
+        <filter id={`tr_flt_${uid}`} x="-15%" y="-12%" width="130%" height="135%">
+          <feDropShadow dx="0" dy="3" stdDeviation="2.2" floodColor="#E11D48" floodOpacity="0.28" />
+        </filter>
+      </defs>
+      <g filter={`url(#tr_flt_${uid})`}>
+        <rect x="6" y="6" width="28" height="28" rx="9" fill={`url(#tr_bg_${uid})`} />
+        <path d="M9 10c4-1.4 9-1.6 14-1.1-4.5.5-8.5 1.7-12 4.3-.8-1-1.5-2.1-2-3.2z" fill="#FFFFFF" opacity="0.35" />
+        <path d="M13 15.5h14M16.5 15.5V13.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v2M15 18.5l1 9a1.5 1.5 0 0 0 1.5 1.3h5A1.5 1.5 0 0 0 24 27.5l1-9" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+      </g>
+    </svg>
+  );
+};

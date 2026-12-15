@@ -86,6 +86,22 @@ pub fn vault_key() -> PathBuf {
     vault_dir().join("k")
 }
 
+pub fn shield_policy() -> PathBuf {
+    vault_dir().join("sp")
+}
+
+pub fn curfew_config() -> PathBuf {
+    vault_dir().join("cf")
+}
+
+pub fn unlock_timer_vault() -> PathBuf {
+    vault_dir().join("ut")
+}
+
+pub fn time_lock_marker() -> PathBuf {
+    state_dir().join("time.lock")
+}
+
 pub fn legacy_keywords() -> PathBuf {
     etc_dir().join("keywords.txt")
 }
@@ -243,7 +259,7 @@ pub fn ld_so_preload() -> PathBuf {
 
 #[cfg(not(windows))]
 pub fn polkit_time_rule() -> PathBuf {
-    prefixed("/etc/polkit-1/rules.d/90-blocker-time.rules")
+    prefixed("/etc/polkit-1/rules.d/99-blocker-tamper.rules")
 }
 
 #[cfg(not(windows))]

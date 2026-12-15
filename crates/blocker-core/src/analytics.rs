@@ -228,26 +228,52 @@ impl Analytics {
         }
     }
 
-    pub fn record_browser_kick(&self, host: &str) {
+    pub fn record_browser_block_event(&self, kind: &str, target: &str) {
         let now = Local::now();
         let day_key = now.format("%Y-%m-%d").to_string();
+        let hour_key = now.format("%Y-%m-%d-%H").to_string();
+        let clean_kind = match kind.trim() {
+            "youtube_shorts" | "facebook_reels" | "instagram_reels" | "instagram_explore"
+            | "url_rule" | "keyword_rule" => kind.trim(),
+            _ => "browser_shield",
+        };
+        let clean_host = target.trim();
+        let display_target = if clean_host.is_empty() {
+            clean_kind
+        } else {
+            clean_host
+        };
+
         let mut g = self.inner.lock().unwrap();
         if g.data.started_day.is_none() {
-            g.data.started_day = Some(day_key);
+            g.data.started_day = Some(day_key.clone());
         }
         g.dirty = true;
         g.data.breakdown.browser_watchdog_kicks += 1;
+
+        let hb = g.data.hourly.entry(hour_key).or_default();
+        hb.total += 1;
+        hb.blocked += 1;
+
+        let db = g.data.daily.entry(day_key).or_default();
+        db.total += 1;
+        db.blocked += 1;
+
         if g.recent.len() >= 64 {
             g.recent.pop_back();
         }
         g.recent.push_front(ActivityEvent {
             timestamp_unix: now.timestamp(),
             time_label: now.format("%H:%M:%S").to_string(),
-            host: host.to_string(),
-            action: "browser_shield".to_string(),
-            qtype: "HTTP".to_string(),
+            host: display_target.chars().take(120).collect(),
+            action: clean_kind.to_string(),
+            qtype: "SHIELD".to_string(),
             latency_us: 0,
         });
+    }
+
+    pub fn record_browser_kick(&self, host: &str) {
+        self.record_browser_block_event("browser_shield", host);
     }
 
     pub fn snapshot(&self) -> AnalyticsSnapshot {

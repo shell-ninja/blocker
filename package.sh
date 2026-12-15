@@ -323,25 +323,13 @@ fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor || true
 fi
-INSTALL_ARGS=("\$@")
-if [ "\$IS_UPGRADE" = 1 ]; then
-  HAS_UPG=0
-  for a in "\$@"; do
-    [ "\$a" = "--upgrade" ] && HAS_UPG=1
-  done
-  if [ "\$HAS_UPG" = 0 ]; then
-    INSTALL_ARGS=(--upgrade "\$@")
-  fi
+if [ "\$IS_UPGRADE" = 1 ] && [ -f /etc/blocker/auth ]; then
   echo "==> Staged updated binaries. Upgrading existing Blocker protection..."
-  /usr/local/sbin/blocker-daemon install \${INSTALL_ARGS[@]+"\${INSTALL_ARGS[@]}"}
+  /usr/local/sbin/blocker-daemon install --upgrade "\$@"
   echo "==> Blocker upgraded! Run 'blocker-gui' or open Blocker from your App Launcher."
-elif [ "\$#" -gt 0 ]; then
-  echo "==> Staged binaries. Installing & arming systemd service with CLI options..."
-  /usr/local/sbin/blocker-daemon install "\$@"
-  echo "==> Blocker installed! Run 'blocker-gui' or open Blocker from your App Launcher."
 else
-  echo "==> Staged Blocker binaries, icons, and App Launcher entry."
-  echo "==> Open 'Blocker' from your App Launcher or run 'blocker-gui' to grant permissions and complete setup."
+  echo "==> Blocker installed successfully (binaries, icons, and App Launcher entry staged)."
+  echo "==> Next step: Open 'Blocker' from your App Launcher or run 'blocker-gui' to set your Lock Mode, delay/password, and permissions."
 fi
 exit 0
 __ARCHIVE_BELOW__

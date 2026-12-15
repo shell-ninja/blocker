@@ -107,13 +107,13 @@
       if (u.pathname.startsWith('/search')) {
         const q = u.searchParams.get('q');
         if (q && isBlockedSearchQuery(q)) {
-          return 'https://youtu.be/z7f0ADlstfo?autoplay=1';
+          window.dispatchEvent(new CustomEvent('blocker-shield-block', { detail: { kind: 'keyword_rule', reason: 'Keyword Blocked', target: rawUrl } })); return 'https://www.reddit.com/';
         }
       }
       if (u.pathname.startsWith('/r/')) {
         const sub = (u.pathname.split('/')[2] || '').toLowerCase();
         if (sub && isBlockedSearchQuery(sub)) {
-          return 'https://youtu.be/z7f0ADlstfo?autoplay=1';
+          window.dispatchEvent(new CustomEvent('blocker-shield-block', { detail: { kind: 'keyword_rule', reason: 'Keyword Blocked', target: rawUrl } })); return 'https://www.reddit.com/';
         }
       }
 

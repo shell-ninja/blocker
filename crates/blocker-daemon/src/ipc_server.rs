@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::fs;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -10,6 +10,7 @@ use tokio::sync::watch;
 use blocker_core::analytics::Analytics;
 use blocker_core::config::{parse_endpoint, parse_time_hm, valid_redirect_url, Config};
 use blocker_core::curfew::Curfew;
+use blocker_core::shield::{BrowserShieldPatch, BrowserShieldPolicy};
 use blocker_core::ipc::{
     CheckResult, ConfigPatch, DaemonStatus, IpcPayload, IpcRequest, IpcResponse,
 };
@@ -33,6 +34,7 @@ pub struct DaemonCtx {
     pub redirect_state: Arc<RedirectorState>,
     pub crx_state: Arc<CrxServerState>,
     pub analytics: Arc<Analytics>,
+    pub shield_policy: RwLock<BrowserShieldPolicy>,
     pub started_at: Instant,
     pub shutdown_tx: watch::Sender<Option<i32>>,
 }
@@ -40,10 +42,9 @@ pub struct DaemonCtx {
 fn map_lock_err(res: LockResult) -> IpcResponse {
     let code = match res.err {
         LockErr::None => return IpcResponse::ok(res.msg, None),
-        LockErr::PasswordRequired => "PASSWORD_REQUIRED",
+        LockErr::PasswordRequired | LockErr::WindowClosed => "ERR_LOCKED",
         LockErr::BadPassword => "BAD_PASSWORD",
         LockErr::LockedOut => "LOCKED_OUT",
-        LockErr::WindowClosed => "LOCKED",
         LockErr::NotConfigured | LockErr::NotApplicable => "ERROR",
     };
     let msg = if res.msg.is_empty() {
@@ -155,6 +156,10 @@ fn check_host_verdict(ctx: &DaemonCtx, raw_input: &str) -> CheckResult {
 }
 
 fn build_status(ctx: &DaemonCtx) -> DaemonStatus {
+    build_status_for_user(ctx, "default")
+}
+
+fn build_status_for_user(ctx: &DaemonCtx, user_key: &str) -> DaemonStatus {
     let cfg = ctx.engine.config();
     let (blocks, allows, builtin) = ctx.mgr.counts();
     let st = &ctx.engine.stats;
@@ -211,6 +216,7 @@ fn build_status(ctx: &DaemonCtx) -> DaemonStatus {
         crx_server_active: crx_active,
         lock: ctx.lock.snapshot(),
         curfew: curfew_status,
+        shield_policy: ctx.shield_policy.read().unwrap().resolve_shield_policy_for_user(user_key),
         health_matrix,
         platform: std::env::consts::OS.to_string(),
     }
@@ -263,10 +269,10 @@ fn patch_requires_unlock(cur: &Config, p: &ConfigPatch) -> bool {
     false
 }
 
-fn apply_config_patch(ctx: &DaemonCtx, patch: ConfigPatch, pw: Option<&str>) -> IpcResponse {
+fn apply_config_patch(ctx: &DaemonCtx, patch: ConfigPatch, pw: Option<&str>, user_key: &str) -> IpcResponse {
     let mut cfg = ctx.engine.config();
     if patch_requires_unlock(&cfg, &patch) {
-        let auth = ctx.lock.authorize(pw.unwrap_or(""));
+        let auth = ctx.lock.authorize_action(pw.unwrap_or(""));
         if !auth.ok() {
             return map_lock_err(auth);
         }
@@ -349,22 +355,7 @@ fn apply_config_patch(ctx: &DaemonCtx, patch: ConfigPatch, pw: Option<&str>) -> 
         cfg.lock_mode = m;
     }
 
-    let serialized = cfg.serialize();
-    #[cfg(unix)]
-    let wrote = if protect::active() {
-        blocker_core::vault::write_atomic(&paths::conf(), serialized.as_bytes(), 0o600).is_ok()
-    } else {
-        vault::write_atomic(&paths::conf(), serialized.as_bytes(), 0o600).is_ok()
-    };
-    #[cfg(unix)]
-    if protect::active() {
-        let _ = protect::set_immutable(&paths::conf(), false);
-        let _ = vault::write_atomic(&paths::conf(), serialized.as_bytes(), 0o600);
-        let _ = protect::set_immutable(&paths::conf(), true);
-    }
-    #[cfg(not(unix))]
-    let wrote = vault::write_atomic(&paths::conf(), serialized.as_bytes(), 0o600).is_ok();
-    let _ = wrote;
+    persist_config_file(&cfg);
 
     ctx.engine.update_config(cfg.clone());
     ctx.lock.update_config(&cfg);
@@ -372,22 +363,58 @@ fn apply_config_patch(ctx: &DaemonCtx, patch: ConfigPatch, pw: Option<&str>) -> 
     {
         let mut curf = ctx.curfew.lock().unwrap();
         curf.update_config(cfg.clone());
+        let cc = curf.config();
+        let _ = cc.save_to_vault();
     }
+    if let Some(ig) = patch.block_instagram_explore {
+        let mut sp = ctx.shield_policy.write().unwrap();
+        sp.block_instagram_explore = ig;
+        sp.policy_version = sp.policy_version.saturating_add(1);
+        let _ = sp.save_to_vault();
+    }
+    sync_crx_shield(ctx);
     if protect::active() {
         protect::policies_apply(&cfg);
     }
 
     IpcResponse::ok(
         "Configuration updated",
-        Some(IpcPayload::Status(build_status(ctx))),
+        Some(IpcPayload::Status(build_status_for_user(ctx, user_key))),
     )
 }
 
+fn persist_config_file(cfg: &Config) {
+    let serialized = cfg.serialize();
+    #[cfg(unix)]
+    {
+        if protect::active() {
+            let _ = protect::set_immutable(&paths::conf(), false);
+            let _ = vault::write_atomic(&paths::conf(), serialized.as_bytes(), 0o600);
+            let _ = protect::set_immutable(&paths::conf(), true);
+        } else {
+            let _ = vault::write_atomic(&paths::conf(), serialized.as_bytes(), 0o600);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = vault::write_atomic(&paths::conf(), serialized.as_bytes(), 0o600);
+    }
+}
+
+fn sync_crx_shield(ctx: &DaemonCtx) {
+    let policy = ctx.shield_policy.read().unwrap().clone();
+    ctx.crx_state.sync_shield(&policy, &ctx.mgr);
+}
+
 pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Option<i32>) {
+    handle_json_request_for_user(ctx, req, "default")
+}
+
+pub fn handle_json_request_for_user(ctx: &DaemonCtx, req: IpcRequest, user_key: &str) -> (IpcResponse, Option<i32>) {
     match req {
         IpcRequest::Ping => (IpcResponse::ok("pong", None), None),
         IpcRequest::Status => (
-            IpcResponse::ok("ok", Some(IpcPayload::Status(build_status(ctx)))),
+            IpcResponse::ok("ok", Some(IpcPayload::Status(build_status_for_user(ctx, user_key)))),
             None,
         ),
         IpcRequest::Analytics => {
@@ -426,13 +453,14 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
                 return (IpcResponse::err("ERROR", msg), None);
             }
             if any_allow {
-                let auth = ctx.lock.authorize(password.as_deref().unwrap_or(""));
+                let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
                 if !auth.ok() {
                     return (map_lock_err(auth), None);
                 }
             }
             let ed = ctx.mgr.add(&rules);
             if ed.ok {
+                sync_crx_shield(ctx);
                 let msg = if warnings.is_empty() {
                     ed.msg
                 } else {
@@ -444,20 +472,21 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
             }
         }
         IpcRequest::RemoveRules { canons, password } => {
-            let auth = ctx.lock.authorize(password.as_deref().unwrap_or(""));
+            let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
             if !auth.ok() {
                 return (map_lock_err(auth), None);
             }
             let set: BTreeSet<String> = canons.into_iter().collect();
             let ed = ctx.mgr.remove(&set);
             if ed.ok {
+                sync_crx_shield(ctx);
                 (IpcResponse::ok(ed.msg, None), None)
             } else {
                 (IpcResponse::err("ERROR", ed.msg), None)
             }
         }
         IpcRequest::AllowRules { lines, password } => {
-            let auth = ctx.lock.authorize(password.as_deref().unwrap_or(""));
+            let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
             if !auth.ok() {
                 return (map_lock_err(auth), None);
             }
@@ -486,6 +515,7 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
             }
             let ed = ctx.mgr.allow(&rules);
             if ed.ok {
+                sync_crx_shield(ctx);
                 (IpcResponse::ok(ed.msg, None), None)
             } else {
                 (IpcResponse::err("ERROR", ed.msg), None)
@@ -495,6 +525,7 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
             let set: BTreeSet<String> = canons.into_iter().collect();
             let ed = ctx.mgr.unallow(&set);
             if ed.ok {
+                sync_crx_shield(ctx);
                 (IpcResponse::ok(ed.msg, None), None)
             } else {
                 (IpcResponse::err("ERROR", ed.msg), None)
@@ -504,7 +535,7 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
             let cfg = ctx.engine.config();
             let include_blocks = if cfg.hide_rules {
                 if let Some(pw) = password.as_deref() {
-                    let auth = ctx.lock.authorize(pw);
+                    let auth = ctx.lock.authorize_action(pw);
                     if !auth.ok() {
                         return (map_lock_err(auth), None);
                     }
@@ -522,7 +553,7 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
             )
         }
         IpcRequest::UnblockHost { host, password } => {
-            let auth = ctx.lock.authorize(password.as_deref().unwrap_or(""));
+            let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
             if !auth.ok() {
                 return (map_lock_err(auth), None);
             }
@@ -550,6 +581,7 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
                 wl.push(r);
             }
             let ea = ctx.mgr.allow(&wl);
+            sync_crx_shield(ctx);
             (
                 IpcResponse::ok(format!("unblocked '{}': {}; {}", target, er.msg, ea.msg), None),
                 None,
@@ -561,10 +593,153 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
         }
         IpcRequest::CancelUnlock => {
             ctx.lock.cancel_unlock();
-            (IpcResponse::ok("unlock request cancelled", None), None)
+            (
+                IpcResponse::ok(
+                    "unlock waiting period cancelled",
+                    Some(IpcPayload::Status(build_status_for_user(ctx, user_key))),
+                ),
+                None,
+            )
+        }
+        IpcRequest::StartWait24h => {
+            let res = ctx.lock.start_wait_24h();
+            (
+                IpcResponse::ok(res.msg, Some(IpcPayload::Status(build_status_for_user(ctx, user_key)))),
+                None,
+            )
+        }
+        IpcRequest::UnlockWithPassword { password } => {
+            let res = ctx.lock.unlock_with_password(&password);
+            if res.ok() {
+                (
+                    IpcResponse::ok(res.msg, Some(IpcPayload::Status(build_status_for_user(ctx, user_key)))),
+                    None,
+                )
+            } else {
+                (map_lock_err(res), None)
+            }
+        }
+        IpcRequest::RelockNow => {
+            ctx.lock.relock_now();
+            (
+                IpcResponse::ok(
+                    "protection re-locked",
+                    Some(IpcPayload::Status(build_status_for_user(ctx, user_key))),
+                ),
+                None,
+            )
         }
         IpcRequest::UpdateConfig { patch, password } => {
-            (apply_config_patch(ctx, patch, password.as_deref()), None)
+            (apply_config_patch(ctx, patch, password.as_deref(), user_key), None)
+        }
+        IpcRequest::GetShieldPolicy => {
+            sync_crx_shield(ctx);
+            let policy = ctx
+                .shield_policy
+                .read()
+                .unwrap()
+                .resolve_shield_policy_for_user(user_key);
+            (
+                IpcResponse::ok("ok", Some(IpcPayload::ShieldPolicy(policy))),
+                None,
+            )
+        }
+        IpcRequest::UpdateShieldPolicy { patch, password } => {
+            let mut next = ctx.shield_policy.read().unwrap().clone();
+            if next.requires_unlock_for_user(user_key, &patch) {
+                let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
+                if !auth.ok() {
+                    return (map_lock_err(auth), None);
+                }
+            }
+            if let Err(e) = next.apply_patch_for_user(user_key, &patch) {
+                return (IpcResponse::err("ERROR", e), None);
+            }
+            let _ = next.save_to_vault();
+            *ctx.shield_policy.write().unwrap() = next.clone();
+            sync_crx_shield(ctx);
+            (
+                IpcResponse::ok(
+                    "Browser Shield policy updated",
+                    Some(IpcPayload::Status(build_status_for_user(ctx, user_key))),
+                ),
+                None,
+            )
+        }
+        IpcRequest::UpdateFeedBlockingPrefs { prefs, password } => {
+            let patch = BrowserShieldPatch {
+                block_youtube_shorts: Some(prefs.block_youtube_shorts),
+                block_facebook_reels: Some(prefs.block_facebook_reels),
+                block_instagram_reels: Some(prefs.block_instagram_reels),
+                block_instagram_explore: Some(prefs.block_instagram_explore),
+                ..Default::default()
+            };
+            let mut next = ctx.shield_policy.read().unwrap().clone();
+            if next.requires_unlock_for_user(user_key, &patch) {
+                let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
+                if !auth.ok() {
+                    return (map_lock_err(auth), None);
+                }
+            }
+            if let Err(e) = next.apply_patch_for_user(user_key, &patch) {
+                return (IpcResponse::err("ERROR", e), None);
+            }
+            let _ = next.save_to_vault();
+            *ctx.shield_policy.write().unwrap() = next;
+            sync_crx_shield(ctx);
+            (
+                IpcResponse::ok(
+                    "Per-user feed blocking preferences updated",
+                    Some(IpcPayload::Status(build_status_for_user(ctx, user_key))),
+                ),
+                None,
+            )
+        }
+        IpcRequest::GetCurfewConfig => {
+            let cfg = ctx.curfew.lock().unwrap().config();
+            (
+                IpcResponse::ok("ok", Some(IpcPayload::CurfewConfig(cfg))),
+                None,
+            )
+        }
+        IpcRequest::UpdateCurfew { patch, password } => {
+            let (next_curfew, next_main_cfg) = {
+                let mut cg = ctx.curfew.lock().unwrap();
+                let mono = cg.active_mono_secs();
+                let mut next = cg.config();
+                if next.requires_unlock(&patch, mono) {
+                    let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
+                    if !auth.ok() {
+                        return (map_lock_err(auth), None);
+                    }
+                }
+                if let Err(e) = next.apply_patch(&patch, mono) {
+                    return (IpcResponse::err("ERROR", e), None);
+                }
+                let _ = next.save_to_vault();
+                cg.update_curfew_config(next.clone(), true);
+                let mut mcfg = ctx.engine.config();
+                cg.sync_into_legacy(&mut mcfg);
+                (next, mcfg)
+            };
+
+            persist_config_file(&next_main_cfg);
+            ctx.engine.update_config(next_main_cfg);
+            if !next_curfew.enabled && !next_curfew.timer_active {
+                ctx.engine.set_force_sinkhole(false);
+            } else if patch.cancel_timer == Some(true)
+                && !next_curfew.is_in_schedule_at(chrono::Local::now())
+            {
+                ctx.engine.set_force_sinkhole(false);
+            }
+
+            (
+                IpcResponse::ok(
+                    "PC Curfew schedule/timer updated",
+                    Some(IpcPayload::Status(build_status_for_user(ctx, user_key))),
+                ),
+                None,
+            )
         }
         IpcRequest::TestAlert => {
             let sent = ctx.notifier.broadcast_alert(
@@ -612,7 +787,7 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
         }
         IpcRequest::StopDaemon { password, upgrade } => {
             if !upgrade {
-                let auth = ctx.lock.authorize(password.as_deref().unwrap_or(""));
+                let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
                 if !auth.ok() {
                     return (map_lock_err(auth), None);
                 }
@@ -632,15 +807,15 @@ pub fn handle_json_request(ctx: &DaemonCtx, req: IpcRequest) -> (IpcResponse, Op
             )
         }
         IpcRequest::Uninstall { password } => {
-            let auth = ctx.lock.authorize(password.as_deref().unwrap_or(""));
+            let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
             if !auth.ok() {
                 return (map_lock_err(auth), None);
             }
             let cfg = ctx.engine.config();
             protect::disarm(&cfg, true);
             (
-                IpcResponse::ok("blocker uninstalled; DNS settings restored", None),
-                Some(42),
+                IpcResponse::ok("blocker uninstalled; restoring DNS and cleaning up", None),
+                Some(99),
             )
         }
         IpcRequest::ExportDiagnostics => {
@@ -733,7 +908,7 @@ fn handle_legacy_text(ctx: &DaemonCtx, raw: &str) -> (String, Option<i32>) {
         "LIST" => {
             let cfg = ctx.engine.config();
             if cfg.hide_rules {
-                let auth = ctx.lock.authorize(pw.as_deref().unwrap_or(""));
+                let auth = ctx.lock.authorize_action(pw.as_deref().unwrap_or(""));
                 if !auth.ok() {
                     let r = map_lock_err(auth);
                     return (format!("ERR\n{}\n", r.code), None);
@@ -777,12 +952,12 @@ fn handle_legacy_text(ctx: &DaemonCtx, raw: &str) -> (String, Option<i32>) {
     }
 }
 
-async fn process_raw_message(ctx: &DaemonCtx, raw: &[u8]) -> (Vec<u8>, Option<i32>) {
+async fn process_raw_message(ctx: &DaemonCtx, raw: &[u8], user_key: &str) -> (Vec<u8>, Option<i32>) {
     let trimmed = std::str::from_utf8(raw).unwrap_or("").trim();
     if trimmed.starts_with('{') {
         match serde_json::from_str::<IpcRequest>(trimmed) {
             Ok(req) => {
-                let (resp, exit_code) = handle_json_request(ctx, req);
+                let (resp, exit_code) = handle_json_request_for_user(ctx, req, user_key);
                 let mut json = serde_json::to_vec(&resp).unwrap_or_else(|_| {
                     br#"{"ok":false,"code":"ERROR","message":"serialization failure","data":null}"#
                         .to_vec()
@@ -815,6 +990,11 @@ pub async fn start_ipc_server(ctx: Arc<DaemonCtx>) -> Result<(), String> {
     let listener =
         UnixListener::bind(&primary).map_err(|e| format!("bind {}: {}", primary.display(), e))?;
     protect::ensure_control_socket_permissions(&primary);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&primary, fs::Permissions::from_mode(0o666));
+    }
     spawn_unix_accept_loop(ctx.clone(), listener);
 
     // Optional legacy /run/blocker/control.sock when running as root on Linux
@@ -876,7 +1056,8 @@ fn spawn_unix_accept_loop(ctx: Arc<DaemonCtx>, listener: tokio::net::UnixListene
                         _ => return,
                     }
                 }
-                let (reply, exit_code) = process_raw_message(&c, &buf).await;
+                let user_key = format!("uid:{}", peer_uid);
+                let (reply, exit_code) = process_raw_message(&c, &buf, &user_key).await;
                 let _ = stream.write_all(&reply).await;
                 let _ = stream.shutdown().await;
                 if let Some(code) = exit_code {
@@ -979,7 +1160,7 @@ pub async fn start_ipc_server(ctx: Arc<DaemonCtx>) -> Result<(), String> {
                         _ => return,
                     }
                 }
-                let (reply, exit_code) = process_raw_message(&c, &buf).await;
+                let (reply, exit_code) = process_raw_message(&c, &buf, "default").await;
                 let _ = conn.write_all(&reply).await;
                 let _ = conn.flush().await;
                 let _ = conn.disconnect();

@@ -361,7 +361,9 @@ impl Config {
                     None => bad("expected yes/no"),
                 },
                 "redirect_url" => {
-                    if valid_redirect_url(val) {
+                    if val.contains("youtu.be/") || val.contains("youtube.com/watch") {
+                        cfg.redirect_url = "local://blocked".to_string();
+                    } else if valid_redirect_url(val) {
                         cfg.redirect_url = val.to_string();
                     } else {
                         bad("expected http(s):// URL or local://blocked");

@@ -74,6 +74,24 @@
     return false;
   }
 
+  function triggerRedditBlock(kind, reason, target) {
+    if (typeof globalThis.__BlockerShowPopup === 'function') {
+      globalThis.__BlockerShowPopup({
+        kind: kind || 'keyword_rule',
+        reason: reason || 'Keyword Blocked',
+        safeExitUrl: 'https://www.reddit.com/',
+        rule: target || '',
+        policy: globalThis.__BlockerCachedPolicy || { popup_duration_secs: 5, theme: 'auto' }
+      });
+      return;
+    }
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
+      window.location.replace(chrome.runtime.getURL('blocked.html') + '?reason=' + encodeURIComponent(reason || 'Blocked by Blocker'));
+      return;
+    }
+    window.location.replace('https://www.reddit.com/');
+  }
+
   function cleanUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
     try {
@@ -84,13 +102,15 @@
       if (u.pathname.startsWith('/search')) {
         const q = u.searchParams.get('q');
         if (q && isBlockedSearchQuery(q)) {
-          return 'https://youtu.be/z7f0ADlstfo?autoplay=1';
+          triggerRedditBlock('keyword_rule', 'Keyword Blocked', q);
+          return 'https://www.reddit.com/';
         }
       }
       if (u.pathname.startsWith('/r/')) {
         const sub = (u.pathname.split('/')[2] || '').toLowerCase();
         if (sub && isBlockedSearchQuery(sub)) {
-          return 'https://youtu.be/z7f0ADlstfo?autoplay=1';
+          triggerRedditBlock('keyword_rule', 'Keyword Blocked', sub);
+          return 'https://www.reddit.com/';
         }
       }
 
@@ -134,7 +154,7 @@
     if (path.startsWith('/r/')) {
       const sub = (path.split('/')[2] || '').toLowerCase();
       if (sub && (BLOCKED_SUBREDDITS.has(sub) || isBlockedSearchQuery(sub))) {
-        window.location.replace('https://youtu.be/z7f0ADlstfo?autoplay=1');
+        triggerRedditBlock('keyword_rule', 'Keyword Blocked', sub);
         return;
       }
     }
@@ -144,7 +164,7 @@
       const params = new URLSearchParams(search);
       const q = params.get('q');
       if (q && isBlockedSearchQuery(q)) {
-        window.location.replace('https://youtu.be/z7f0ADlstfo?autoplay=1');
+        triggerRedditBlock('keyword_rule', 'Keyword Blocked', q);
         return;
       }
 

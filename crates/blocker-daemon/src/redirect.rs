@@ -43,7 +43,7 @@ fn html_attr(s: &str) -> String {
     o
 }
 
-const CLAY_BLOCK_HTML: &str = r##"<!doctype html>
+pub const CLAY_BLOCK_HTML: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -103,7 +103,7 @@ const CLAY_BLOCK_HTML: &str = r##"<!doctype html>
 "##;
 
 pub fn build_redirect_response(url: &str, head_only: bool) -> Vec<u8> {
-    if url == "local://blocked" || url.is_empty() {
+    if url == "local://blocked" || url.is_empty() || url.contains("youtu.be/") {
         let mut resp = format!(
             "HTTP/1.1 200 OK\r\n\
              Cache-Control: no-store, max-age=0\r\n\

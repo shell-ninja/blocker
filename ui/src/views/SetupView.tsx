@@ -70,6 +70,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const needsPassword = mode !== "delay";
+  const needsDelay = mode !== "password";
   const requiredPermsGranted = permService && permDns && permFirewall;
 
   const passwordValid = useMemo(() => {
@@ -353,7 +354,7 @@ export const SetupView: React.FC<SetupViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid-2">
+              <div className={needsDelay ? "grid-2" : undefined}>
                 <div>
                   <label style={{ display: "block", fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
                     Lock Mode
@@ -371,35 +372,40 @@ export const SetupView: React.FC<SetupViewProps> = ({
                   />
                 </div>
 
+                {needsDelay && (
+                  <div>
+                    <label style={{ display: "block", fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
+                      Unlock Delay (hours)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={720}
+                      className="clay-input"
+                      value={delayHours}
+                      onChange={(e) => setDelayHours(Number(e.target.value))}
+                      data-testid="setup-delay-hours"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {needsDelay && (
                 <div>
                   <label style={{ display: "block", fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
-                    Unlock Delay (hours)
+                    Unlock Window (minutes)
                   </label>
                   <input
                     type="number"
-                    min={1}
-                    max={720}
+                    min={5}
+                    max={240}
                     className="clay-input"
-                    value={delayHours}
-                    disabled={mode === "password"}
-                    onChange={(e) => setDelayHours(Number(e.target.value))}
+                    value={windowMinutes}
+                    onChange={(e) => setWindowMinutes(Number(e.target.value))}
+                    data-testid="setup-window-minutes"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
-                  Unlock Window (minutes)
-                </label>
-                <input
-                  type="number"
-                  min={5}
-                  max={240}
-                  className="clay-input"
-                  value={windowMinutes}
-                  onChange={(e) => setWindowMinutes(Number(e.target.value))}
-                />
-              </div>
+              )}
 
               {needsPassword && (
                 <>

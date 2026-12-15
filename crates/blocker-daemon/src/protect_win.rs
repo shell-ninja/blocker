@@ -695,7 +695,8 @@ pub fn policies_apply(cfg: &Config) {
             "ExtensionSettings": {
                 "blocker-shield@blocker.local": {
                     "installation_mode": "force_installed",
-                    "install_url": "http://127.0.0.1:19288/shield.xpi"
+                    "install_url": "http://127.0.0.1:19288/shield.xpi",
+                    "private_browsing": true
                 }
             },
             "WebsiteFilter": { "Block": ff_blocks }
@@ -995,6 +996,19 @@ pub fn trigger_poweroff() {
     }
 }
 
+pub fn lock_sessions() {
+    use windows::Win32::System::RemoteDesktop::{
+        WTSDisconnectSession, WTSGetActiveConsoleSessionId, WTS_CURRENT_SERVER_HANDLE,
+    };
+    unsafe {
+        let sid = WTSGetActiveConsoleSessionId();
+        if sid != u32::MAX {
+            let _ = WTSDisconnectSession(Some(WTS_CURRENT_SERVER_HANDLE), sid, false);
+        }
+    }
+    run_hidden("rundll32.exe", &["user32.dll,LockWorkStation"]);
+}
+
 fn reg_delete_val(subkey: &str, name: &str) {
     use windows::Win32::System::Registry::{RegDeleteValueW, RegOpenKeyExW, KEY_SET_VALUE};
     let w_sub = to_wide(subkey);
@@ -1275,4 +1289,14 @@ pub fn stop_windows_service() {
         }
         let _ = CloseServiceHandle(scm);
     }
+}
+
+pub fn spawn_uninstall_cleanup() {
+    let ps = "Start-Sleep -Seconds 2; sc.exe stop BlockerService | Out-Null; sc.exe stop blocker-daemon | Out-Null; sc.exe delete BlockerService | Out-Null; sc.exe delete blocker-daemon | Out-Null; Remove-Item -LiteralPath 'C:\\Program Files\\Blocker' -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath 'C:\\ProgramData\\Blocker' -Recurse -Force -ErrorAction SilentlyContinue";
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", "/B", "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }

@@ -171,6 +171,8 @@ fn locked_files() -> Vec<PathBuf> {
         paths::shield_ext_id_file(),
         paths::shield_update_xml_file(),
         paths::shield_pem_file(),
+        paths::unlock_timer_vault(),
+        paths::time_lock_marker(),
         paths::timeprotect_lib(),
         paths::ld_so_preload(),
         paths::polkit_time_rule(),
@@ -497,7 +499,7 @@ fn build_blocked_urls(firefox: bool, cfg: &Config) -> Vec<String> {
     list
 }
 
-fn policy_json(firefox: bool, cfg: &Config) -> String {
+pub fn policy_json(firefox: bool, cfg: &Config) -> String {
     let blocks = build_blocked_urls(firefox, cfg);
     if firefox {
         let mut policies = serde_json::Map::new();
@@ -511,7 +513,8 @@ fn policy_json(firefox: bool, cfg: &Config) -> String {
             serde_json::json!({
                 "blocker-shield@blocker.local": {
                     "installation_mode": "force_installed",
-                    "install_url": "http://127.0.0.1:19288/shield.xpi"
+                    "install_url": "http://127.0.0.1:19288/shield.xpi",
+                    "private_browsing": true
                 }
             }),
         );
@@ -620,12 +623,32 @@ fn policies_remove() {
     }
 }
 
+fn verify_timeprotect_elf(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    if bytes.len() < 20 || &bytes[0..4] != b"\x7fELF" {
+        return false;
+    }
+    let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+    #[cfg(target_arch = "x86_64")]
+    let arch_ok = machine == 0x3E;
+    #[cfg(target_arch = "aarch64")]
+    let arch_ok = machine == 0xB7;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let arch_ok = true;
+    arch_ok
+}
+
 fn ensure_time_protection() {
     if !active() {
         return;
     }
+    ensure_file(&paths::time_lock_marker(), "locked\n", 0o644);
+
     let lib_path = paths::timeprotect_lib();
-    if lib_path.exists() {
+    if lib_path.is_file() && verify_timeprotect_elf(&lib_path) {
+        let _ = fs::set_permissions(&lib_path, fs::Permissions::from_mode(0o644));
         let lib_str = lib_path.to_string_lossy().into_owned();
         let preload = paths::ld_so_preload();
         let cur = fs::read_to_string(&preload).unwrap_or_default();
@@ -655,7 +678,7 @@ fn ensure_time_protection() {
     ensure_file(&paths::hwclock_wrapper(), hwclock_script, 0o755);
 
     if Path::new("/etc/polkit-1/rules.d").exists() {
-        let polkit_rule = "// Managed by blocker: restrict modifying system time\npolkit.addRule(function(action, subject) {\n    if (action.id == \"org.freedesktop.timedate1.set-time\" ||\n        action.id == \"org.freedesktop.timedate1.set-timezone\" ||\n        action.id == \"org.freedesktop.timedate1.set-ntp\") {\n        return polkit.Result.NO;\n    }\n});\n";
+        let polkit_rule = "// Managed by blocker: block time changes and manual service stop\npolkit.addRule(function(action, subject) {\n    if (action.id == \"org.freedesktop.timedate1.set-time\" ||\n        action.id == \"org.freedesktop.timedate1.set-local-rtc\" ||\n        action.id == \"org.freedesktop.timedate1.set-timezone\" ||\n        action.id == \"org.freedesktop.timedate1.set-ntp\") {\n        return polkit.Result.NO;\n    }\n    if (action.id == \"org.freedesktop.systemd1.manage-units\") {\n        var unit = action.lookup(\"unit\");\n        if (unit == \"blocker.service\" ||\n            unit == \"blocker-daemon.service\" ||\n            unit == \"blocker-guard.service\" ||\n            unit == \"blocker-guard.timer\") {\n            return polkit.Result.NO;\n        }\n    }\n});\n";
         ensure_file(&paths::polkit_time_rule(), polkit_rule, 0o644);
     }
 
@@ -686,6 +709,16 @@ fn remove_time_protection() {
                 let _ = vault::write_atomic(&preload, out.as_bytes(), 0o644);
             }
         }
+    }
+    let tlock = paths::time_lock_marker();
+    if tlock.exists() {
+        set_immutable(&tlock, false);
+        let _ = fs::remove_file(&tlock);
+    }
+    let old_polkit = Path::new("/etc/polkit-1/rules.d/90-blocker-time.rules");
+    if old_polkit.exists() {
+        set_immutable(old_polkit, false);
+        let _ = fs::remove_file(old_polkit);
     }
     for p in [
         paths::date_wrapper(),
@@ -1132,6 +1165,10 @@ pub fn trigger_poweroff() {
     let _ = Command::new("poweroff").status();
 }
 
+pub fn lock_sessions() {
+    let _ = Command::new("loginctl").arg("lock-sessions").status();
+}
+
 pub fn ensure_control_socket_permissions(sock_path: &Path) {
     if let Some(parent) = sock_path.parent() {
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o711));
@@ -1159,3 +1196,25 @@ pub fn ensure_control_socket_permissions(sock_path: &Path) {
     }
 }
 
+
+pub fn spawn_uninstall_cleanup() {
+    let cmd = "sleep 1; \
+        systemctl stop blocker.service blocker-daemon.service blocker-guard.timer blocker-guard.service 2>/dev/null || true; \
+        systemctl disable blocker.service blocker-daemon.service blocker-guard.timer blocker-guard.service 2>/dev/null || true; \
+        rm -rf /etc/systemd/system/blocker.service /etc/systemd/system/blocker.service.d \
+               /etc/systemd/system/blocker-daemon.service /etc/systemd/system/blocker-daemon.service.d \
+               /etc/systemd/system/blocker-guard.service /etc/systemd/system/blocker-guard.timer \
+               /var/lib/blocker /var/lib/.fc-cache /etc/blocker \
+               /usr/local/sbin/blocker /usr/local/sbin/blocker-daemon \
+               /usr/local/bin/blocker-daemon /usr/local/bin/blocker-gui \
+               /usr/local/lib/libtimeprotect.so /usr/local/lib/blocker \
+               /usr/share/blocker /usr/share/applications/blocker*.desktop \
+               /usr/share/polkit-1/actions/org.blocker.policy 2>/dev/null || true; \
+        systemctl daemon-reload 2>/dev/null || true";
+    let _ = Command::new("nohup")
+        .args(["sh", "-c", cmd])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}

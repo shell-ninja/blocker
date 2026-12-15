@@ -79,13 +79,10 @@ fn main() {
                 let status_item = MenuItemBuilder::with_id("status", "Protection Status: Active")
                     .enabled(false)
                     .build(app)?;
-                let quit_item = MenuItemBuilder::with_id("quit", "Quit Blocker GUI").build(app)?;
-
                 let menu = MenuBuilder::new(app)
                     .item(&status_item)
                     .separator()
                     .item(&show_item)
-                    .item(&quit_item)
                     .build()?;
 
                 let icon = app.default_window_icon().cloned();
@@ -94,7 +91,6 @@ fn main() {
                     .tooltip("Blocker — System DNS & Browser Shield")
                     .on_menu_event(|app, event| match event.id().as_ref() {
                         "show" => show_main_window(app),
-                        "quit" => app.exit(0),
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
@@ -141,7 +137,16 @@ fn main() {
             commands::unblock_host,
             commands::request_unlock,
             commands::cancel_unlock,
+            commands::start_wait_24h,
+            commands::unlock_with_password,
+            commands::relock_now,
+            commands::uninstall_blocker,
             commands::update_config,
+            commands::get_shield_policy,
+            commands::update_shield_policy,
+            commands::get_curfew_config,
+            commands::update_curfew,
+            commands::notify_curfew_warning,
             commands::test_alert,
             commands::refresh_browser_policies,
             commands::clear_browser_cache,

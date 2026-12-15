@@ -1,33 +1,5 @@
 [
   {
-    "id": 1,
-    "priority": 1,
-    "action": {
-      "type": "redirect",
-      "redirect": {
-        "url": "https://www.instagram.com/"
-      }
-    },
-    "condition": {
-      "urlFilter": "||instagram.com/explore",
-      "resourceTypes": ["main_frame", "sub_frame"]
-    }
-  },
-  {
-    "id": 2,
-    "priority": 1,
-    "action": {
-      "type": "redirect",
-      "redirect": {
-        "url": "https://www.instagram.com/"
-      }
-    },
-    "condition": {
-      "urlFilter": "||instagram.com/explore/*",
-      "resourceTypes": ["main_frame", "sub_frame"]
-    }
-  },
-  {
     "id": 3,
     "priority": 1,
     "action": {
@@ -38,7 +10,10 @@
     },
     "condition": {
       "urlFilter": "||reddit.com/over18*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   },
   {
@@ -49,14 +24,21 @@
       "redirect": {
         "transform": {
           "queryTransform": {
-            "removeParams": ["type", "include_over_18", "nsfw"]
+            "removeParams": [
+              "type",
+              "include_over_18",
+              "nsfw"
+            ]
           }
         }
       }
     },
     "condition": {
       "urlFilter": "||reddit.com/search*type=media*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   },
   {
@@ -67,14 +49,21 @@
       "redirect": {
         "transform": {
           "queryTransform": {
-            "removeParams": ["type", "include_over_18", "nsfw"]
+            "removeParams": [
+              "type",
+              "include_over_18",
+              "nsfw"
+            ]
           }
         }
       }
     },
     "condition": {
       "urlFilter": "||reddit.com/search*type=video*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   },
   {
@@ -85,14 +74,20 @@
       "redirect": {
         "transform": {
           "queryTransform": {
-            "removeParams": ["include_over_18", "nsfw"]
+            "removeParams": [
+              "include_over_18",
+              "nsfw"
+            ]
           }
         }
       }
     },
     "condition": {
       "urlFilter": "||reddit.com/search*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   },
   {
@@ -106,7 +101,10 @@
     },
     "condition": {
       "urlFilter": "||reddit.com/search*pawg*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   },
   {
@@ -120,7 +118,10 @@
     },
     "condition": {
       "urlFilter": "||reddit.com/search*porn*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   },
   {
@@ -134,7 +135,10 @@
     },
     "condition": {
       "urlFilter": "||reddit.com/search*xxx*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   },
   {
@@ -148,7 +152,10 @@
     },
     "condition": {
       "urlFilter": "||reddit.com/search*hentai*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   },
   {
@@ -162,7 +169,10 @@
     },
     "condition": {
       "urlFilter": "||reddit.com/search*gonewild*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   },
   {
@@ -176,7 +186,10 @@
     },
     "condition": {
       "urlFilter": "||reddit.com/search*nsfw*",
-      "resourceTypes": ["main_frame", "sub_frame"]
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
     }
   }
 ]

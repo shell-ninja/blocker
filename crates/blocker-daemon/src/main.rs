@@ -5,7 +5,7 @@ use std::fs;
 use std::io::Read;
 use std::io::{self, Write};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use rand::RngCore;
@@ -15,7 +15,8 @@ use blocker_core::analytics::Analytics;
 use blocker_core::config::{
     parse_endpoint, parse_time_hm, redirect_host, valid_redirect_url, Config, LockMode,
 };
-use blocker_core::curfew::{Curfew, CurfewAction};
+use blocker_core::curfew::{Curfew, CurfewAction, CurfewConfig};
+use blocker_core::shield::BrowserShieldPolicy;
 use blocker_core::ipc::{IpcPayload, IpcRequest, IpcResponse};
 use blocker_core::lock::{AuthRecord, Lock};
 use blocker_core::rules::{builtin_bypass_domains, parse_rule_line, parse_text, RuleSet};
@@ -167,6 +168,35 @@ fn random_password() -> String {
     out
 }
 
+
+async fn query_sntp_unix_secs() -> Option<u64> {
+    use tokio::net::UdpSocket;
+    let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    let mut pkt = [0u8; 48];
+    pkt[0] = 0x23; // LI=0, VN=4, Mode=3 (Client)
+    for host in ["time.cloudflare.com:123", "pool.ntp.org:123"] {
+        if sock.connect(host).await.is_err() {
+            continue;
+        }
+        if sock.send(&pkt).await.is_err() {
+            continue;
+        }
+        let mut resp = [0u8; 48];
+        if let Ok(Ok(n)) =
+            tokio::time::timeout(Duration::from_secs(3), sock.recv(&mut resp)).await
+        {
+            if n >= 44 {
+                let ntp_secs = u32::from_be_bytes([resp[40], resp[41], resp[42], resp[43]]) as u64;
+                const NTP_UNIX_OFFSET: u64 = 2_208_988_800;
+                if ntp_secs > NTP_UNIX_OFFSET {
+                    return Some(ntp_secs - NTP_UNIX_OFFSET);
+                }
+            }
+        }
+    }
+    None
+}
+
 async fn run_daemon_async(mut ext_shutdown: Option<tokio::sync::oneshot::Receiver<()>>) -> i32 {
     let (cfg, warnings) = Config::load(&paths::conf());
     for w in warnings {
@@ -198,7 +228,10 @@ async fn run_daemon_async(mut ext_shutdown: Option<tokio::sync::oneshot::Receive
     let mgr = Arc::new(RulesMgr::new(engine.clone(), cfg.block_doh));
     mgr.init();
 
+    let shield_policy = BrowserShieldPolicy::load_from_vault(&cfg);
     let crx_state = Arc::new(CrxServerState::default());
+    crx_state.set_analytics(analytics.clone());
+    crx_state.sync_shield(&shield_policy, &mgr);
     match prepare_extension_packages(&crx_state, protect::active() || paths::is_dev()) {
         Ok(ext_id) => {
             eprintln!("[INFO] shield extension packed (ID: {})", ext_id);
@@ -244,7 +277,8 @@ async fn run_daemon_async(mut ext_shutdown: Option<tokio::sync::oneshot::Receive
     eprintln!("[INFO] DNS proxy listening on {} (UDP+TCP)", cfg.listen);
 
     let started_at = Instant::now();
-    let curfew = Arc::new(Mutex::new(Curfew::new(cfg.clone())));
+    let curfew_cfg = CurfewConfig::load_from_vault(&cfg);
+    let curfew = Arc::new(Mutex::new(Curfew::with_curfew_config(curfew_cfg)));
     let (shutdown_tx, mut shutdown_rx) = watch::channel::<Option<i32>>(None);
 
     let ctx = Arc::new(DaemonCtx {
@@ -256,6 +290,7 @@ async fn run_daemon_async(mut ext_shutdown: Option<tokio::sync::oneshot::Receive
         redirect_state,
         crx_state,
         analytics: analytics.clone(),
+        shield_policy: RwLock::new(shield_policy),
         started_at,
         shutdown_tx,
     });
@@ -266,6 +301,19 @@ async fn run_daemon_async(mut ext_shutdown: Option<tokio::sync::oneshot::Receive
     }
 
     protect::arm(&engine.config());
+
+    if lock.persisted_wait_state().pending_24h {
+        let lock_ntp = lock.clone();
+        tokio::spawn(async move {
+            if let Some(ntp_unix) = query_sntp_unix_secs().await {
+                let local_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                lock_ntp.apply_ntp_skew(ntp_unix, local_unix);
+            }
+        });
+    }
 
     let mut tick: u64 = 0;
     let mut processed_acc: u32 = 0;
@@ -293,6 +341,14 @@ async fn run_daemon_async(mut ext_shutdown: Option<tokio::sync::oneshot::Receive
                             analytics.save_if_dirty();
                             protect::trigger_poweroff();
                         }
+                        CurfewAction::LockAndCutNetwork { reason } => {
+                            eprintln!("[WARN] curfew enforcing LockAndCutNetwork: {}", reason);
+                            engine.set_force_sinkhole(true);
+                            protect::lock_sessions();
+                        }
+                        CurfewAction::ClearCutNetwork => {
+                            engine.set_force_sinkhole(false);
+                        }
                     }
                 }
 
@@ -311,6 +367,11 @@ async fn run_daemon_async(mut ext_shutdown: Option<tokio::sync::oneshot::Receive
             Ok(()) = shutdown_rx.changed() => {
                 if let Some(code) = *shutdown_rx.borrow() {
                     analytics.save_if_dirty();
+                    if code == 99 {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        protect::spawn_uninstall_cleanup();
+                        return 0;
+                    }
                     return code;
                 }
             }
@@ -456,6 +517,7 @@ fn is_privileged() -> bool {
     }
 }
 
+#[cfg_attr(not(windows), allow(unused_variables, unused_assignments))]
 fn cmd_install(args: &[String]) -> i32 {
     if !is_privileged() {
         eprintln!("blocker: install requires administrator/root privileges");
@@ -473,6 +535,7 @@ fn cmd_install(args: &[String]) -> i32 {
     let mut log_file: Option<String> = None;
     let mut explicit_pw: Option<String> = None;
     #[allow(unused_variables, unused_assignments)]
+    #[allow(unused_assignments)]
     let mut enable_autostart = true;
     let mut unblock_items: Vec<String> = Vec::new();
 

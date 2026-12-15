@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { LockSnapshot } from "../types";
 import { PadlockIcon } from "../icons/ClayIcons";
 
@@ -33,15 +33,49 @@ export const LockModal: React.FC<LockModalProps> = ({
   onRequestUnlock,
 }) => {
   const [password, setPassword] = useState("");
+  const [showPw, setShowPw] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setPassword("");
+      setShowPw(false);
+    }
+  }, [open]);
+
   if (!open) return null;
 
   const needsDelay = lock.mode !== "password";
   const needsPw = lock.mode !== "delay";
+  const isWindowOpen = Boolean(lock.window_open || lock.unlocked_for_action);
+  const isTimerPending = Boolean((lock.pending || lock.wait_pending) && !isWindowOpen);
+  const canAuthorizeProceed = !needsDelay || isWindowOpen;
+  const canStartCountdown = needsDelay && !isWindowOpen && !isTimerPending;
+
   const delayPct =
-    lock.delay_secs > 0 ? Math.min(100, Math.round((lock.progress_secs / lock.delay_secs) * 100)) : 100;
+    lock.pending && lock.delay_secs > 0
+      ? Math.min(100, Math.round((lock.progress_secs / lock.delay_secs) * 100))
+      : lock.wait_pending
+      ? lock.wait_progress_pct
+      : lock.delay_secs === 0
+      ? 100
+      : 0;
+  const remainingDelaySecs = lock.pending ? lock.remaining_delay_secs : lock.wait_remaining_secs;
+  const remainingWindowSecs = lock.window_open
+    ? lock.remaining_window_secs
+    : lock.unlock_window_remaining_secs;
   const radius = 34;
   const circ = 2 * Math.PI * radius;
   const dashOffset = circ - (circ * delayPct) / 100;
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy || (needsPw && !password)) return;
+    if (canAuthorizeProceed) {
+      onSubmitPassword(password);
+    } else if (canStartCountdown) {
+      onRequestUnlock(password);
+    }
+  }
 
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true">
@@ -85,11 +119,11 @@ export const LockModal: React.FC<LockModalProps> = ({
                 cy="41"
                 r={radius}
                 fill="none"
-                stroke={lock.window_open ? "#10B981" : "#F59E0B"}
+                stroke={isWindowOpen ? "#10B981" : "#F59E0B"}
                 strokeWidth="7"
                 strokeLinecap="round"
                 strokeDasharray={circ}
-                strokeDashoffset={lock.window_open ? 0 : dashOffset}
+                strokeDashoffset={isWindowOpen ? 0 : dashOffset}
                 transform="rotate(-90 41 41)"
               />
               <text
@@ -100,22 +134,22 @@ export const LockModal: React.FC<LockModalProps> = ({
                 fontWeight="800"
                 fill="var(--text-primary)"
               >
-                {lock.window_open ? "OPEN" : `${delayPct}%`}
+                {isWindowOpen ? "OPEN" : `${delayPct}%`}
               </text>
             </svg>
             <div style={{ flex: 1, fontSize: 12.5 }}>
-              {lock.window_open ? (
+              {isWindowOpen ? (
                 <>
                   <div style={{ fontWeight: 700, color: "#10B981" }}>Unlock Window Active</div>
                   <div style={{ color: "var(--text-secondary)", marginTop: 3 }} className="tabular">
-                    Closes in {fmtSeconds(lock.remaining_window_secs)}
+                    Closes in {fmtSeconds(remainingWindowSecs)}
                   </div>
                 </>
-              ) : lock.pending ? (
+              ) : isTimerPending ? (
                 <>
                   <div style={{ fontWeight: 700, color: "#F59E0B" }}>Monotonic Countdown Running</div>
                   <div style={{ color: "var(--text-secondary)", marginTop: 3 }} className="tabular">
-                    Opens in {fmtSeconds(lock.remaining_delay_secs)} (active daemon uptime only)
+                    Opens in {fmtSeconds(remainingDelaySecs)} (persists across shutdown)
                   </div>
                 </>
               ) : (
@@ -130,63 +164,78 @@ export const LockModal: React.FC<LockModalProps> = ({
           </div>
         )}
 
-        {needsPw && (
-          <div style={{ marginBottom: 14 }}>
-            <label style={{ display: "block", fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-              Unlock Password
-            </label>
-            <input
-              type="password"
-              className="clay-input"
-              placeholder="Enter unlock password..."
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoFocus
-            />
-          </div>
-        )}
-
-        {errorMsg && (
-          <div
-            style={{
-              marginBottom: 14,
-              padding: "10px 14px",
-              borderRadius: 14,
-              background: "rgba(244, 63, 94, 0.14)",
-              color: "#FB7185",
-              fontSize: 12.5,
-              fontWeight: 600,
-            }}
-          >
-            {errorMsg}
-          </div>
-        )}
-
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, flexWrap: "wrap" }}>
-          <button type="button" className="clay-btn clay-btn-soft" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          {needsDelay && !lock.window_open && !lock.pending && (
-            <button
-              type="button"
-              className="clay-btn clay-btn-primary"
-              disabled={busy || (needsPw && password.length === 0)}
-              onClick={() => onRequestUnlock(password)}
-            >
-              Start Unlock Countdown
-            </button>
+        <form onSubmit={handleSubmit}>
+          {needsPw && (
+            <div style={{ marginBottom: 14 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: 6,
+                }}
+              >
+                <label style={{ fontSize: 12, fontWeight: 700 }}>Unlock Password</label>
+                <button
+                  type="button"
+                  className="clay-btn clay-btn-soft"
+                  style={{ padding: "4px 10px", fontSize: 11 }}
+                  onClick={() => setShowPw((v) => !v)}
+                >
+                  {showPw ? "Hide" : "Show"}
+                </button>
+              </div>
+              <input
+                type={showPw ? "text" : "password"}
+                className="clay-input"
+                placeholder="Enter unlock password..."
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoFocus
+              />
+            </div>
           )}
-          {(!needsDelay || lock.window_open) && (
-            <button
-              type="button"
-              className="clay-btn clay-btn-danger"
-              disabled={busy || (needsPw && password.length === 0)}
-              onClick={() => onSubmitPassword(password)}
+
+          {errorMsg && (
+            <div
+              style={{
+                marginBottom: 14,
+                padding: "10px 14px",
+                borderRadius: 14,
+                background: "rgba(244, 63, 94, 0.14)",
+                color: "#FB7185",
+                fontSize: 12.5,
+                fontWeight: 600,
+              }}
             >
-              Authorize &amp; Proceed
-            </button>
+              {errorMsg}
+            </div>
           )}
-        </div>
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, flexWrap: "wrap" }}>
+            <button type="button" className="clay-btn clay-btn-soft" onClick={onClose} disabled={busy}>
+              Cancel
+            </button>
+            {canStartCountdown && (
+              <button
+                type="submit"
+                className="clay-btn clay-btn-primary"
+                disabled={busy || (needsPw && !password)}
+              >
+                Start Unlock Countdown
+              </button>
+            )}
+            {canAuthorizeProceed && (
+              <button
+                type="submit"
+                className="clay-btn clay-btn-danger"
+                disabled={busy || (needsPw && !password)}
+              >
+                Authorize &amp; Proceed
+              </button>
+            )}
+          </div>
+        </form>
       </div>
     </div>
   );

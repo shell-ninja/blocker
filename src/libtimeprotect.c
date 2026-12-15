@@ -1,8 +1,7 @@
 /*
  * libtimeprotect.c - Shared library preloaded via /etc/ld.so.preload.
- * Intercepts syscall wrappers that alter the system clock (clock_settime,
- * settimeofday, adjtimex, clock_adjtime, stime) to enforce Night Curfew
- * anti-tamper protection and prevent curfew bypass.
+ * Intercepts clock_settime, settimeofday, stime, adjtimex, and clock_adjtime,
+ * returning -1 with errno=EPERM when /var/lib/blocker/time.lock is active.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -11,20 +10,32 @@
 #include <sys/timex.h>
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
 
 static int is_authorized(void) {
-    // If /var/lib/blocker/disabled exists, time changes are authorized (e.g. during an unlock window)
+    // Allow if unlock window / disabled marker is active
     if (access("/var/lib/blocker/disabled", F_OK) == 0) return 1;
-    // If blocker configuration does not exist, blocker is not installed
-    if (access("/etc/blocker/blocker.conf", F_OK) != 0) return 1;
+    // Block only when Blocker's time lock marker exists
+    if (access("/var/lib/blocker/time.lock", F_OK) != 0) return 1;
+    // Never block blocker-daemon itself
+    int fd = open("/proc/self/comm", O_RDONLY);
+    if (fd >= 0) {
+        char comm[64];
+        ssize_t n = read(fd, comm, sizeof(comm) - 1);
+        close(fd);
+        if (n > 0) {
+            comm[n] = '\0';
+            if (strncmp(comm, "blocker-daemon", 14) == 0) return 1;
+        }
+    }
     return 0;
 }
 
 static void log_blocked(const char* func) {
     (void)func;
-    static const char msg[] = "blocker: altering system time is restricted by Night Curfew anti-tamper policy\n";
+    static const char msg[] = "blocker: altering system time is restricted by Blocker anti-tamper policy\n";
     ssize_t written = write(STDERR_FILENO, msg, sizeof(msg) - 1);
     (void)written;
 }
@@ -63,7 +74,7 @@ int settimeofday(const struct timeval *tv, const struct timezone *tz) {
 }
 
 int adjtimex(struct timex *buf) {
-    if (buf->modes != 0) {
+    if (buf != NULL && buf->modes != 0) {
         if (!is_authorized()) {
             log_blocked("adjtimex");
             errno = EPERM;
@@ -76,7 +87,7 @@ int adjtimex(struct timex *buf) {
 }
 
 int clock_adjtime(clockid_t clk_id, struct timex *buf) {
-    if (clk_id == CLOCK_REALTIME && buf->modes != 0) {
+    if (clk_id == CLOCK_REALTIME && buf != NULL && buf->modes != 0) {
         if (!is_authorized()) {
             log_blocked("clock_adjtime");
             errno = EPERM;

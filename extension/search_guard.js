@@ -20,7 +20,6 @@
     return;
   }
 
-  const KICK_URL = 'https://youtu.be/z7f0ADlstfo?autoplay=1';
 
   function _decList(arr, salt) {
     let out = '';
@@ -108,7 +107,7 @@
 
   for (let i = 0; i < _GUARD_HOSTS.length; i++) {
     if (_GUARD_HOSTS[i] && host.includes(_GUARD_HOSTS[i])) {
-      window.location.replace(KICK_URL);
+      triggerBlock('url_rule', 'URL Blocked', location.href);
       return;
     }
   }
@@ -169,8 +168,16 @@
     return false;
   }
 
+  function triggerBlock(kind, reason, target) {
+    try {
+      const payload = { kind: kind || 'keyword_rule', reason: reason || 'Keyword Blocked', target: String(target || location.href) };
+      document.documentElement.dataset.blockerPendingBlock = JSON.stringify(payload);
+      window.dispatchEvent(new CustomEvent('blocker-shield-block', { detail: payload }));
+    } catch (_) {}
+  }
+
   function kickOut() {
-    window.location.replace(KICK_URL);
+    triggerBlock('keyword_rule', 'Keyword Blocked', location.href);
   }
 
   function checkCurrent() {
@@ -189,6 +196,7 @@
       }
       origPush.apply(this, args);
       checkCurrent();
+      try { window.dispatchEvent(new CustomEvent('blocker-spa-nav', { detail: { url: args[2] || location.href } })); } catch (_) {}
     };
 
     const origReplace = history.replaceState;
@@ -199,6 +207,7 @@
       }
       origReplace.apply(this, args);
       checkCurrent();
+      try { window.dispatchEvent(new CustomEvent('blocker-spa-nav', { detail: { url: args[2] || location.href } })); } catch (_) {}
     };
   } catch (_) {}
 

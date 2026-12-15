@@ -1,10 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AnalyticsSnapshot,
+  BrowserShieldPatch,
+  BrowserShieldPolicy,
   InstallServiceArgs,
   InstallState,
   CheckResult,
   ConfigPatch,
+  CurfewConfig,
+  CurfewPatch,
   DaemonStatus,
   IpcResponse,
   RulesListResult,
@@ -19,6 +23,35 @@ declare global {
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
 }
+
+const previewPolicy: BrowserShieldPolicy = {
+  url_rules: ["reddit.com/r/nsfw", "*://*.distraction.example/adult/*"],
+  keyword_rules: ["kw:clickbait"],
+  whitelist_rules: ["!kw:analytics", "!sourceforge.net"],
+  block_youtube_shorts: false,
+  block_facebook_reels: false,
+  block_instagram_reels: false,
+  block_instagram_explore: true,
+  popup_duration_secs: 5,
+  policy_version: 1,
+  block_action: { kind: "LocalClayPopup" },
+  theme_hint: "auto",
+};
+
+const previewCurfewConfig: CurfewConfig = {
+  enabled: true,
+  start_minute_of_day: 60,
+  end_minute_of_day: 240,
+  days_mask: 0x7f,
+  boot_grace_secs: 45,
+  timer_active: false,
+  timer_target_monotonic_secs: 0,
+  timer_duration_mins: 0,
+  timer_lock_until_monotonic_secs: 0,
+  action_mode: "Shutdown",
+  warn_offsets_mins: [30, 15, 5, 1],
+  active_monotonic_secs: 0,
+};
 
 // Standalone browser preview fallback (never contains adult terms)
 const previewStatus: DaemonStatus = {
@@ -61,17 +94,31 @@ const previewStatus: DaemonStatus = {
     locked_out_secs: 0,
     fail_count: 0,
     description: "mode=both, locked (no unlock requested)",
+    wait_pending: false,
+    wait_ready_unix_secs: 0,
+    wait_remaining_secs: 0,
+    wait_progress_pct: 0,
+    unlocked_for_action: false,
+    unlock_window_remaining_secs: 0,
   },
   curfew: {
     enabled: true,
     start_hm: "01:00",
     end_hm: "04:00",
-    boot_grace_sec: 15,
+    boot_grace_sec: 45,
     in_window: false,
     mins_until_start: 185,
     rollback_detected: false,
     shutdown_pending_secs: null,
+    days_mask: 0x7f,
+    action_mode: "Shutdown",
+    timer_active: false,
+    timer_duration_mins: 0,
+    timer_remaining_secs: 0,
+    eval_state: { state: "Inactive" },
+    last_warning: null,
   },
+  shield_policy: previewPolicy,
   health_matrix: [
     { id: "dns", label: "DNS Proxy", detail: "127.0.0.1:53 (UDP+TCP)", healthy: true },
     { id: "firewall", label: "Firewall / WFP", detail: "Ports 53 & 853 outbound locked", healthy: true },
@@ -140,16 +187,156 @@ let previewAllowRules = [
   { canon: "!waydro.id", kind: "allow_domain", value: "waydro.id", is_allow: true, is_builtin: true },
 ];
 
+function previewShieldNeedsLock(p: BrowserShieldPatch): boolean {
+  if (p.remove_url_rules?.length || p.remove_keyword_rules?.length || p.add_whitelist_rules?.length) return true;
+  if (p.add_url_rules?.some((r) => r.trim().startsWith("!"))) return true;
+  if (p.add_keyword_rules?.some((r) => r.trim().startsWith("!"))) return true;
+  if (p.block_youtube_shorts === false && previewPolicy.block_youtube_shorts) return true;
+  if (p.block_facebook_reels === false && previewPolicy.block_facebook_reels) return true;
+  if (p.block_instagram_reels === false && previewPolicy.block_instagram_reels) return true;
+  if (p.block_instagram_explore === false && previewPolicy.block_instagram_explore) return true;
+  return false;
+}
+
+function previewCurfewNeedsLock(p: CurfewPatch): boolean {
+  if (p.enabled === false && previewCurfewConfig.enabled) return true;
+  if (previewCurfewConfig.enabled) {
+    if (
+      (p.start_minute_of_day !== undefined && p.start_minute_of_day !== previewCurfewConfig.start_minute_of_day) ||
+      (p.end_minute_of_day !== undefined && p.end_minute_of_day !== previewCurfewConfig.end_minute_of_day) ||
+      (p.boot_grace_secs !== undefined && p.boot_grace_secs !== previewCurfewConfig.boot_grace_secs)
+    ) {
+      return true;
+    }
+    if (p.days_mask !== undefined && (previewCurfewConfig.days_mask & ~p.days_mask) !== 0) {
+      return true;
+    }
+  }
+  if (p.cancel_timer && previewCurfewConfig.timer_active) return true;
+  if (p.start_timer_mins !== undefined && previewCurfewConfig.timer_active) {
+    if (p.start_timer_mins * 60 > previewStatus.curfew.timer_remaining_secs) return true;
+  }
+  if (
+    p.action_mode === "LockAndCutNetwork" &&
+    previewCurfewConfig.action_mode === "Shutdown" &&
+    (previewCurfewConfig.enabled || previewCurfewConfig.timer_active)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<IpcResponse<T>> {
   if (isTauriEnv()) {
     return await invoke<IpcResponse<T>>(cmd, args);
   }
-  // Preview mock fallback for browser headless verification
   switch (cmd) {
     case "get_daemon_status":
-      return { ok: true, code: "OK", message: "ok", data: { kind: "Status", value: previewStatus as unknown as T } };
+      return { ok: true, code: "OK", message: "ok", data: { kind: "Status", value: { ...previewStatus, shield_policy: { ...previewPolicy } } as unknown as T } };
     case "get_analytics":
       return { ok: true, code: "OK", message: "ok", data: { kind: "Analytics", value: previewAnalytics as unknown as T } };
+    case "get_shield_policy":
+      return { ok: true, code: "OK", message: "ok", data: { kind: "ShieldPolicy", value: { ...previewPolicy } as unknown as T } };
+    case "update_shield_policy": {
+      const patch = (args?.patch as BrowserShieldPatch) || {};
+      if (previewShieldNeedsLock(patch) && !args?.password) {
+        return { ok: false, code: "PASSWORD_REQUIRED", message: "Unlock password required", data: null };
+      }
+      if (patch.add_url_rules) {
+        for (const r of patch.add_url_rules) {
+          const clean = r.trim().toLowerCase();
+          if (clean && !previewPolicy.url_rules.includes(clean)) previewPolicy.url_rules.push(clean);
+        }
+      }
+      if (patch.remove_url_rules) {
+        const rem = new Set(patch.remove_url_rules);
+        previewPolicy.url_rules = previewPolicy.url_rules.filter((u) => !rem.has(u));
+      }
+      if (patch.add_keyword_rules) {
+        for (const r of patch.add_keyword_rules) {
+          const kw = r.trim().toLowerCase();
+          const norm = kw.startsWith("kw:") ? kw : `kw:${kw}`;
+          if (!previewPolicy.keyword_rules.includes(norm)) previewPolicy.keyword_rules.push(norm);
+        }
+      }
+      if (patch.remove_keyword_rules) {
+        const rem = new Set(patch.remove_keyword_rules);
+        previewPolicy.keyword_rules = previewPolicy.keyword_rules.filter((k) => !rem.has(k));
+      }
+      if (patch.add_whitelist_rules) {
+        for (const r of patch.add_whitelist_rules) {
+          const clean = r.trim().toLowerCase();
+          const norm = clean.startsWith("!") ? clean : `!${clean}`;
+          if (!previewPolicy.whitelist_rules.includes(norm)) previewPolicy.whitelist_rules.push(norm);
+        }
+      }
+      if (patch.remove_whitelist_rules) {
+        const rem = new Set(patch.remove_whitelist_rules);
+        previewPolicy.whitelist_rules = previewPolicy.whitelist_rules.filter((w) => !rem.has(w));
+      }
+      if (patch.block_youtube_shorts !== undefined) previewPolicy.block_youtube_shorts = patch.block_youtube_shorts;
+      if (patch.block_facebook_reels !== undefined) previewPolicy.block_facebook_reels = patch.block_facebook_reels;
+      if (patch.block_instagram_reels !== undefined) previewPolicy.block_instagram_reels = patch.block_instagram_reels;
+      if (patch.block_instagram_explore !== undefined) {
+        previewPolicy.block_instagram_explore = patch.block_instagram_explore;
+        previewStatus.ig_explore_blocked = patch.block_instagram_explore;
+      }
+      if (patch.theme_hint) previewPolicy.theme_hint = patch.theme_hint;
+      previewPolicy.policy_version += 1;
+      previewStatus.shield_policy = { ...previewPolicy };
+      return { ok: true, code: "OK", message: "Browser Shield policy updated", data: { kind: "Status", value: previewStatus as unknown as T } };
+    }
+    case "get_curfew_config":
+      return { ok: true, code: "OK", message: "ok", data: { kind: "CurfewConfig", value: { ...previewCurfewConfig } as unknown as T } };
+    case "update_curfew": {
+      const patch = (args?.patch as CurfewPatch) || {};
+      if (previewCurfewNeedsLock(patch) && !args?.password) {
+        return { ok: false, code: "PASSWORD_REQUIRED", message: "Unlock password required", data: null };
+      }
+      if (patch.enabled !== undefined) {
+        previewCurfewConfig.enabled = patch.enabled;
+        previewStatus.curfew.enabled = patch.enabled;
+      }
+      if (patch.start_minute_of_day !== undefined) {
+        previewCurfewConfig.start_minute_of_day = patch.start_minute_of_day;
+        const hh = String(Math.floor(patch.start_minute_of_day / 60)).padStart(2, "0");
+        const mm = String(patch.start_minute_of_day % 60).padStart(2, "0");
+        previewStatus.curfew.start_hm = `${hh}:${mm}`;
+      }
+      if (patch.end_minute_of_day !== undefined) {
+        previewCurfewConfig.end_minute_of_day = patch.end_minute_of_day;
+        const hh = String(Math.floor(patch.end_minute_of_day / 60)).padStart(2, "0");
+        const mm = String(patch.end_minute_of_day % 60).padStart(2, "0");
+        previewStatus.curfew.end_hm = `${hh}:${mm}`;
+      }
+      if (patch.days_mask !== undefined) {
+        previewCurfewConfig.days_mask = patch.days_mask;
+        previewStatus.curfew.days_mask = patch.days_mask;
+      }
+      if (patch.boot_grace_secs !== undefined) {
+        previewCurfewConfig.boot_grace_secs = patch.boot_grace_secs;
+        previewStatus.curfew.boot_grace_sec = patch.boot_grace_secs;
+      }
+      if (patch.action_mode !== undefined) {
+        previewCurfewConfig.action_mode = patch.action_mode;
+        previewStatus.curfew.action_mode = patch.action_mode;
+      }
+      if (patch.cancel_timer) {
+        previewCurfewConfig.timer_active = false;
+        previewCurfewConfig.timer_duration_mins = 0;
+        previewStatus.curfew.timer_active = false;
+        previewStatus.curfew.timer_duration_mins = 0;
+        previewStatus.curfew.timer_remaining_secs = 0;
+      }
+      if (patch.start_timer_mins !== undefined) {
+        previewCurfewConfig.timer_active = true;
+        previewCurfewConfig.timer_duration_mins = patch.start_timer_mins;
+        previewStatus.curfew.timer_active = true;
+        previewStatus.curfew.timer_duration_mins = patch.start_timer_mins;
+        previewStatus.curfew.timer_remaining_secs = patch.start_timer_mins * 60;
+      }
+      return { ok: true, code: "OK", message: "PC Curfew schedule/timer updated", data: { kind: "Status", value: previewStatus as unknown as T } };
+    }
     case "check_host": {
       const host = String(args?.host || "").trim().toLowerCase();
       const isBlocked = host.includes("blocked") || host === "dns.google";
@@ -216,7 +403,42 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
     case "cancel_unlock":
       previewStatus.lock.pending = false;
       previewStatus.lock.remaining_delay_secs = 0;
-      return { ok: true, code: "OK", message: "Unlock request cancelled", data: null };
+      previewStatus.lock.wait_pending = false;
+      previewStatus.lock.wait_ready_unix_secs = 0;
+      previewStatus.lock.wait_remaining_secs = 0;
+      previewStatus.lock.wait_progress_pct = 0;
+      return { ok: true, code: "OK", message: "Unlock waiting period cancelled", data: { kind: "Status", value: previewStatus as unknown as T } };
+    case "start_wait_24h": {
+      const nowS = Math.floor(Date.now() / 1000);
+      previewStatus.lock.wait_pending = true;
+      previewStatus.lock.wait_ready_unix_secs = nowS + 86400;
+      previewStatus.lock.wait_remaining_secs = 86400;
+      previewStatus.lock.wait_progress_pct = 0;
+      previewStatus.lock.description = "24-hour waiting period active (24h remaining)";
+      return { ok: true, code: "OK", message: "24-hour waiting period started (persists across shutdown)", data: { kind: "Status", value: previewStatus as unknown as T } };
+    }
+    case "unlock_with_password": {
+      const pw = String(args?.password || "");
+      if (!pw) return { ok: false, code: "ERR_LOCKED", message: "Unlock password required", data: null };
+      previewStatus.lock.unlocked_for_action = true;
+      previewStatus.lock.window_open = true;
+      previewStatus.lock.unlock_window_remaining_secs = 900;
+      previewStatus.lock.description = "UNLOCKED FOR ACTION (closes in 15m 0s)";
+      return { ok: true, code: "OK", message: "Protection unlocked via password (15m session)", data: { kind: "Status", value: previewStatus as unknown as T } };
+    }
+    case "relock_now":
+      previewStatus.lock.wait_pending = false;
+      previewStatus.lock.wait_remaining_secs = 0;
+      previewStatus.lock.unlocked_for_action = false;
+      previewStatus.lock.window_open = false;
+      previewStatus.lock.unlock_window_remaining_secs = 0;
+      previewStatus.lock.description = "mode=both, locked";
+      return { ok: true, code: "OK", message: "Protection re-locked", data: { kind: "Status", value: previewStatus as unknown as T } };
+    case "uninstall_blocker":
+      if (!previewStatus.lock.unlocked_for_action && !args?.password) {
+        return { ok: false, code: "ERR_LOCKED", message: "Locked: unlock via password or 24h wait first", data: null };
+      }
+      return { ok: true, code: "OK", message: "Blocker completely uninstalled", data: null };
     case "test_alert":
       return { ok: true, code: "OK", message: "Desktop alert sent", data: null };
     case "update_config":
@@ -237,6 +459,17 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
 export const api = {
   getStatus: () => safeInvoke<DaemonStatus>("get_daemon_status"),
   getAnalytics: () => safeInvoke<AnalyticsSnapshot>("get_analytics"),
+  getShieldPolicy: () => safeInvoke<BrowserShieldPolicy>("get_shield_policy"),
+  updateShieldPolicy: (patch: BrowserShieldPatch, password?: string) =>
+    safeInvoke<DaemonStatus>("update_shield_policy", { patch, password: password ?? null }),
+  getCurfewConfig: () => safeInvoke<CurfewConfig>("get_curfew_config"),
+  updateCurfew: (patch: CurfewPatch, password?: string) =>
+    safeInvoke<DaemonStatus>("update_curfew", { patch, password: password ?? null }),
+  notifyCurfewWarning: async (title: string, body: string) => {
+    if (isTauriEnv()) {
+      await invoke("notify_curfew_warning", { title, body }).catch(() => {});
+    }
+  },
   checkHost: (host: string) => safeInvoke<CheckResult>("check_host", { host }),
   addRules: (lines: string[], password?: string) =>
     safeInvoke<void>("add_rules", { lines, password: password ?? null }),
@@ -252,7 +485,13 @@ export const api = {
     safeInvoke<void>("unblock_host", { host, password: password ?? null }),
   requestUnlock: (password?: string) =>
     safeInvoke<void>("request_unlock", { password: password ?? null }),
-  cancelUnlock: () => safeInvoke<void>("cancel_unlock"),
+  cancelUnlock: () => safeInvoke<DaemonStatus>("cancel_unlock"),
+  startWait24h: () => safeInvoke<DaemonStatus>("start_wait_24h"),
+  unlockWithPassword: (password: string) =>
+    safeInvoke<DaemonStatus>("unlock_with_password", { password }),
+  relockNow: () => safeInvoke<DaemonStatus>("relock_now"),
+  uninstallBlocker: (password?: string) =>
+    safeInvoke<void>("uninstall_blocker", { password: password ?? null }),
   updateConfig: (patch: ConfigPatch, password?: string) =>
     safeInvoke<DaemonStatus>("update_config", { patch, password: password ?? null }),
   testAlert: () => safeInvoke<void>("test_alert"),
@@ -282,7 +521,7 @@ export const api = {
   openExternalUrl: async (url: string) => {
     if (isTauriEnv()) {
       await invoke("open_external_url", { url });
-    } else {
+    } else if (typeof window !== "undefined") {
       window.open(url, "_blank", "noopener,noreferrer");
     }
   },

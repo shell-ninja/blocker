@@ -4,10 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::analytics::AnalyticsSnapshot;
 use crate::config::LockMode;
-use crate::curfew::CurfewStatus;
+use crate::curfew::{CurfewConfig, CurfewPatch, CurfewStatus};
 use crate::lock::LockSnapshot;
+use crate::shield::{BrowserShieldPatch, BrowserShieldPolicy, UserFeedBlockingPrefs};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload")]
@@ -24,7 +25,15 @@ pub enum IpcRequest {
     UnblockHost { host: String, password: Option<String> },
     RequestUnlock { password: Option<String> },
     CancelUnlock,
+    StartWait24h,
+    UnlockWithPassword { password: String },
+    RelockNow,
     UpdateConfig { patch: ConfigPatch, password: Option<String> },
+    GetShieldPolicy,
+    UpdateShieldPolicy { patch: BrowserShieldPatch, password: Option<String> },
+    UpdateFeedBlockingPrefs { prefs: UserFeedBlockingPrefs, password: Option<String> },
+    GetCurfewConfig,
+    UpdateCurfew { patch: CurfewPatch, password: Option<String> },
     TestAlert,
     RefreshBrowserPolicies,
     ClearBrowserExtensionCache,
@@ -90,6 +99,8 @@ pub enum IpcPayload {
     Analytics(AnalyticsSnapshot),
     Check(CheckResult),
     RulesList(RulesListResult),
+    ShieldPolicy(BrowserShieldPolicy),
+    CurfewConfig(CurfewConfig),
     Diagnostics(String),
 }
 
@@ -131,6 +142,8 @@ pub struct DaemonStatus {
     pub crx_server_active: bool,
     pub lock: LockSnapshot,
     pub curfew: CurfewStatus,
+    #[serde(default)]
+    pub shield_policy: BrowserShieldPolicy,
     pub health_matrix: Vec<HealthCheckItem>,
     pub platform: String,
 }

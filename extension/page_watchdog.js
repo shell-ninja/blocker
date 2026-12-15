@@ -9,7 +9,6 @@
     !host ||
     host === 'localhost' ||
     host.startsWith('127.') ||
-    host === 'youtu.be' ||
     host.startsWith('meet.') ||
     host.startsWith('mail.') ||
     host.startsWith('docs.') ||
@@ -27,7 +26,6 @@
     return;
   }
 
-  const KICK_URL = 'https://youtu.be/z7f0ADlstfo?autoplay=1';
 
   function _decList(arr, salt) {
     let out = '';
@@ -171,17 +169,68 @@
     return false;
   }
 
+  let cachedPolicy = {
+    url_rules: [],
+    keyword_rules: [],
+    whitelist_rules: [],
+    block_youtube_shorts: false,
+    block_facebook_reels: false,
+    block_instagram_reels: false,
+    block_instagram_explore: true,
+    popup_duration_secs: 5,
+    policy_version: 1,
+    theme: 'auto'
+  };
+
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+    chrome.storage.local.get(['blocker_shield_policy'], function (res) {
+      if (res && res.blocker_shield_policy) {
+        cachedPolicy = Object.assign({}, cachedPolicy, res.blocker_shield_policy);
+        globalThis.__BlockerCachedPolicy = cachedPolicy;
+        watchdogSweep();
+      }
+    });
+    if (chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener(function (changes, area) {
+        if (area === 'local' && changes.blocker_shield_policy && changes.blocker_shield_policy.newValue) {
+          cachedPolicy = Object.assign({}, cachedPolicy, changes.blocker_shield_policy.newValue);
+          globalThis.__BlockerCachedPolicy = cachedPolicy;
+          watchdogSweep();
+        }
+      });
+    }
+  }
+
   let kicked = false;
-  function kickOut() {
+  function kickOut(kind, reason, safeExitUrl, rule) {
     if (kicked) return;
     kicked = true;
-    try {
-      if (document.documentElement) {
-        document.documentElement.style.setProperty('display', 'none', 'important');
-      }
-    } catch (_) {}
-    window.location.replace(KICK_URL);
+    if (typeof globalThis.__BlockerShowPopup === 'function') {
+      globalThis.__BlockerShowPopup({
+        kind: kind || 'keyword_rule',
+        reason: reason || 'Keyword Blocked',
+        safeExitUrl: safeExitUrl || null,
+        rule: rule || '',
+        policy: cachedPolicy
+      });
+    } else if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
+      window.location.replace(chrome.runtime.getURL('blocked.html') + '?reason=' + encodeURIComponent(reason || 'Blocked by Blocker'));
+    }
   }
+
+  // Handle blocks bridged from MAIN-world scripts (search_guard / reddit_main)
+  window.addEventListener('blocker-shield-block', function (e) {
+    const d = (e && e.detail) || {};
+    kickOut(d.kind || 'keyword_rule', d.reason || 'Keyword Blocked', d.safeExitUrl, d.rule);
+  });
+  try {
+    const pendingRaw = document.documentElement && document.documentElement.dataset && document.documentElement.dataset.blockerPendingBlock;
+    if (pendingRaw) {
+      const d = JSON.parse(pendingRaw);
+      delete document.documentElement.dataset.blockerPendingBlock;
+      kickOut(d.kind || 'keyword_rule', d.reason || 'Keyword Blocked', d.safeExitUrl, d.rule);
+    }
+  } catch (_) {}
 
   function isSearchSurface() {
     const p = (location.pathname || '').toLowerCase();
@@ -198,9 +247,20 @@
 
   function watchdogSweep() {
     if (kicked) return;
-    // 1. Always verify URL first
+    // 0. Check dynamic BrowserShieldPolicy (whitelist, shortform, url_rules, kw_rules)
+    if (typeof globalThis.__BlockerMatcher === 'object') {
+      const mv = globalThis.__BlockerMatcher.evaluate(location.href, cachedPolicy, document.title);
+      if (mv && mv.whitelisted) {
+        return;
+      }
+      if (mv && mv.blocked) {
+        kickOut(mv.kind, mv.reason, mv.safeExitUrl, mv.rule);
+        return;
+      }
+    }
+    // 1. Always verify built-in encrypted URL / keyword lists
     if (urlIsBlocked(location.href)) {
-      kickOut();
+      kickOut('keyword_rule', 'Keyword Blocked', null, 'builtin');
       return;
     }
     // Skip heavy DOM checks on normal YouTube watch pages
@@ -219,8 +279,17 @@
     if (isSearchSurface() && document.querySelectorAll) {
       const inputs = document.querySelectorAll('input[name="q"], textarea[name="q"], input[type="search"], input[name="search_query"], input[name="text"]');
       for (let i = 0; i < inputs.length; i++) {
-        if (inputs[i].value && hasBlockedTerm(inputs[i].value)) {
-          kickOut();
+        const val = inputs[i].value;
+        if (!val) continue;
+        if (typeof globalThis.__BlockerMatcher === 'object') {
+          const iv = globalThis.__BlockerMatcher.evaluateSearchText(val, cachedPolicy);
+          if (iv && iv.blocked) {
+            kickOut(iv.kind, iv.reason, null, iv.rule);
+            return;
+          }
+        }
+        if (hasBlockedTerm(val)) {
+          kickOut('keyword_rule', 'Keyword Blocked', null, 'builtin');
           return;
         }
       }
@@ -276,6 +345,8 @@
     }
   }, true);
 
+  window.addEventListener('blocker-spa-nav', watchdogSweep);
+  window.addEventListener('yt-navigate-finish', watchdogSweep);
   window.addEventListener('popstate', watchdogSweep);
   window.addEventListener('hashchange', watchdogSweep);
 

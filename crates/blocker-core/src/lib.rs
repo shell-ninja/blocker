@@ -7,6 +7,7 @@ pub mod ipc;
 pub mod lock;
 pub mod paths;
 pub mod rules;
+pub mod shield;
 pub mod vault;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

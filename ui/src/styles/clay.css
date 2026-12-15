@@ -31,7 +31,7 @@
   --text-secondary: #6B728E;
   --divider: rgba(165, 173, 205, 0.22);
   --tooltip-bg: #FFFFFF;
-  --modal-backdrop: rgba(22, 24, 38, 0.35);
+  --modal-backdrop: rgba(18, 18, 28, 0.56);
 }
 
 [data-theme="dark"] {
@@ -66,7 +66,7 @@
   --text-secondary: #949BB8;
   --divider: rgba(255, 255, 255, 0.07);
   --tooltip-bg: #23283E;
-  --modal-backdrop: rgba(8, 10, 18, 0.68);
+  --modal-backdrop: rgba(6, 6, 12, 0.78);
 }
 
 :root {
@@ -677,7 +677,6 @@ body {
   position: fixed;
   inset: 0;
   background: var(--modal-backdrop);
-  backdrop-filter: blur(8px);
   display: grid;
   place-items: center;
   z-index: 100;
@@ -908,4 +907,84 @@ body {
   font-weight: 800;
   color: #FFFFFF;
   background: var(--grad-primary);
+}
+
+/* Weekday Pill Selector */
+.day-pill-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.day-pill {
+  border: none;
+  border-radius: 12px;
+  padding: 8px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  background: var(--inset-bg);
+  color: var(--text-secondary);
+  box-shadow: var(--inset-shadow);
+  transition: transform 140ms ease, background 160ms ease, color 160ms ease;
+}
+
+.day-pill.active {
+  background: var(--grad-primary);
+  color: #FFFFFF;
+  box-shadow: var(--shadow-primary);
+}
+
+.preset-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Sticky Top-of-App 24-Hour Unlock Waiting Period Banner */
+.top-wait-bar {
+  position: sticky;
+  top: 0;
+  z-index: 45;
+  margin: 12px 26px 0;
+  padding: 12px 18px;
+  border-radius: 20px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.top-wait-bar.unlocked {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14) 0%, rgba(45, 212, 191, 0.1) 100%), var(--card-bg);
+}
+
+.top-wait-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.top-wait-track {
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--inset-bg);
+  box-shadow: var(--inset-shadow);
+  overflow: hidden;
+}
+
+.top-wait-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #F59E0B 0%, #FB7185 55%, #7C5CFA 100%);
+  transition: width 300ms ease;
+}
+
+.top-wait-bar.unlocked .top-wait-fill {
+  background: var(--grad-success);
 }

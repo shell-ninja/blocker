@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -130,6 +130,7 @@ pub struct DnsEngine {
     rules: RwLock<Arc<RuleSet>>,
     pref: AtomicUsize,
     exempt: RwLock<Vec<String>>,
+    force_sinkhole: AtomicBool,
     pub stats: Stats,
     pub analytics: Arc<Analytics>,
     redirect_state: Option<Arc<RedirectorState>>,
@@ -150,6 +151,7 @@ impl DnsEngine {
             rules: RwLock::new(RuleSet::build(&[], &[])),
             pref: AtomicUsize::new(0),
             exempt: RwLock::new(Vec::new()),
+            force_sinkhole: AtomicBool::new(false),
             stats: Stats::default(),
             analytics,
             redirect_state,
@@ -176,6 +178,14 @@ impl DnsEngine {
 
     pub fn set_exempt(&self, hosts: Vec<String>) {
         *self.exempt.write().unwrap() = hosts;
+    }
+
+    pub fn set_force_sinkhole(&self, active: bool) {
+        self.force_sinkhole.store(active, Ordering::Relaxed);
+    }
+
+    pub fn is_force_sinkhole(&self) -> bool {
+        self.force_sinkhole.load(Ordering::Relaxed)
     }
 
     fn is_exempt(&self, name: &str) -> bool {
@@ -391,7 +401,14 @@ impl DnsEngine {
         let mut reply: Option<Vec<u8>> = None;
 
         if meta.qclass == 1 && !name.is_empty() {
-            if cfg.block_doh && name == "use-application-dns.net" {
+            if self.force_sinkhole.load(Ordering::Relaxed) && !self.is_exempt(name) {
+                self.stats.blocked.fetch_add(1, Ordering::Relaxed);
+                outcome = QueryOutcome::Blocked {
+                    builtin_doh: false,
+                    redirected: false,
+                };
+                reply = Some(reply_sinkhole(pkt, &meta, 30));
+            } else if cfg.block_doh && name == "use-application-dns.net" {
                 self.stats.blocked.fetch_add(1, Ordering::Relaxed);
                 outcome = QueryOutcome::Blocked {
                     builtin_doh: true,

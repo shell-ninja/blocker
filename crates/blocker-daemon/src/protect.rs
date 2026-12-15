@@ -42,6 +42,10 @@ pub fn trigger_poweroff() {
     os::trigger_poweroff();
 }
 
+pub fn lock_sessions() {
+    os::lock_sessions();
+}
+
 #[cfg(unix)]
 pub fn ensure_control_socket_permissions(path: &std::path::Path) {
     os::ensure_control_socket_permissions(path);
@@ -66,4 +70,8 @@ pub fn set_immutable(path: &std::path::Path, on: bool) -> bool {
 #[allow(dead_code)]
 pub fn set_service_locked_dacl(locked: bool) -> bool {
     os::set_service_locked_dacl(locked)
+}
+
+pub fn spawn_uninstall_cleanup() {
+    os::spawn_uninstall_cleanup();
 }
