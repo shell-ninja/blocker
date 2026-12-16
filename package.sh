@@ -78,6 +78,43 @@ fi
 npm --prefix ui run build
 ok "Frontend built in ui/dist"
 
+# ------------------------------------------------------------------ 1b. Signed Firefox XPI
+if [ -f .env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
+XPI_CURRENT=0
+if [ -s assets/shield.xpi ] && python3 - <<'PYEOF'
+import json, sys, zipfile
+with open("extension/manifest.json", "r", encoding="utf-8") as f:
+    want_ver = json.load(f).get("version")
+with zipfile.ZipFile("assets/shield.xpi", "r") as zf:
+    names = zf.namelist()
+    if "META-INF/mozilla.rsa" not in names:
+        sys.exit(1)
+    m = json.loads(zf.read("manifest.json").decode("utf-8"))
+    if m.get("version") != want_ver:
+        sys.exit(1)
+PYEOF
+then
+  XPI_CURRENT=1
+fi
+
+if [ "$XPI_CURRENT" = 1 ]; then
+  ok "Using existing signed Firefox XPI at assets/shield.xpi (matches manifest version)"
+elif [ -n "${AMO_JWT_ISSUER:-}" ] && [ -n "${AMO_JWT_SECRET:-}" ]; then
+  log "Signing Firefox Browser Shield XPI via AMO..."
+  bash ./scripts/sign-firefox-xpi.sh
+  ok "Signed Firefox XPI bundled at assets/shield.xpi"
+elif [ -s assets/shield.xpi ]; then
+  ok "Using existing signed Firefox XPI at assets/shield.xpi"
+else
+  warn "AMO_JWT_ISSUER / AMO_JWT_SECRET not set and assets/shield.xpi missing; Firefox /shield.xpi will return 503."
+fi
+
 if [ "$SKIP_TESTS" = 0 ]; then
   log "Running Rust core & daemon tests..."
   cargo test -p blocker-core

@@ -75,19 +75,34 @@
       }
     }
 
-    if (pol.block_facebook_reels && (host === 'facebook.com' || host.endsWith('.facebook.com'))) {
-      css += `
-        a[href^="/reel/"],
-        a[href^="/reels"],
-        a[href="/reels"],
-        a[href^="/watch/reels"],
-        div[aria-label="Reels"],
-        [data-pagelet*="Reels"] {
-          display: none !important;
-          visibility: hidden !important;
-          pointer-events: none !important;
-        }
-      `;
+    if (host === 'facebook.com' || host.endsWith('.facebook.com')) {
+      if (pol.block_facebook_reels) {
+        css += `
+          a[href*="/reel/"],
+          a[href*="/reels"],
+          a[href="/reels"],
+          a[href^="/watch/reels"],
+          div[aria-label="Reels"],
+          [aria-label="Reels"],
+          [data-pagelet*="Reels"] {
+            display: none !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
+          }
+        `;
+      }
+      if (pol.block_facebook_watch) {
+        css += `
+          a[href="/watch"],
+          a[href^="/watch/"],
+          a[href^="/watch?"],
+          [aria-label="Video"] {
+            display: none !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
+          }
+        `;
+      }
     }
 
     return css;
@@ -163,7 +178,7 @@
   }
 
   function checkCurrentUrl(candidateUrl) {
-    if (!root.__BlockerMatcher || !root.__BlockerShowPopup) return;
+    if (!root.__BlockerMatcher) return;
     const targetUrl = candidateUrl || location.href;
     const verdict = root.__BlockerMatcher.evaluate(targetUrl, cachedPolicy, document.title);
     if (verdict && verdict.blocked) {
@@ -171,18 +186,64 @@
         triggerInstagramSearchBlock(verdict, null);
         return;
       }
-      root.__BlockerShowPopup({
-        kind: verdict.kind,
-        reason: verdict.reason,
-        rule: verdict.rule,
-        safeExitUrl: verdict.safeExitUrl,
-        policy: cachedPolicy
-      });
+      if (verdict.safeExitUrl && (
+        verdict.kind === 'youtube_shorts' ||
+        verdict.kind === 'instagram_reels' ||
+        verdict.kind === 'instagram_explore' ||
+        verdict.kind === 'facebook_reels' ||
+        verdict.kind === 'facebook_watch'
+      )) {
+        redirectToPlatformHome(verdict.safeExitUrl, verdict);
+        return;
+      }
+      if (root.__BlockerShowPopup) {
+        root.__BlockerShowPopup({
+          kind: verdict.kind,
+          reason: verdict.reason,
+          rule: verdict.rule,
+          safeExitUrl: verdict.safeExitUrl,
+          policy: cachedPolicy
+        });
+      }
+    }
+  }
+
+  function silenceAndReport(verdict) {
+    try {
+      const media = document.querySelectorAll('video, audio');
+      for (let i = 0; i < media.length; i++) {
+        media[i].pause();
+        media[i].muted = true;
+        media[i].volume = 0;
+      }
+    } catch (_) {}
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({
+          type: 'BLOCKER_REPORT_EVENT',
+          kind: verdict.kind || 'shortform_shield',
+          target: location.hostname + location.pathname,
+          rule: verdict.rule || ''
+        });
+      }
+    } catch (_) {}
+  }
+
+  function redirectToPlatformHome(safeExitUrl, verdict) {
+    silenceAndReport(verdict);
+    if (document.documentElement) {
+      document.documentElement.style.visibility = 'hidden';
+    }
+    if (safeExitUrl && location.href !== safeExitUrl) {
+      window.location.replace(safeExitUrl);
     }
   }
 
   function applyPolicy(pol) {
-    cachedPolicy = Object.assign({}, DEFAULT_POLICY, pol || {});
+    const norm = (root.__BlockerMatcher && root.__BlockerMatcher.normalizePolicy)
+      ? root.__BlockerMatcher.normalizePolicy(pol)
+      : (pol || {});
+    cachedPolicy = Object.assign({}, DEFAULT_POLICY, norm);
     root.__BlockerCachedPolicy = cachedPolicy;
     applyCss(cachedPolicy);
     checkCurrentUrl(location.href);
@@ -207,19 +268,31 @@
   // Click capture guard for short-form links before SPA navigation starts
   document.addEventListener('click', function (e) {
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-    if (!a || !a.href || !root.__BlockerMatcher || !root.__BlockerShowPopup) return;
+    if (!a || !a.href || !root.__BlockerMatcher) return;
     const verdict = root.__BlockerMatcher.evaluate(a.href, cachedPolicy, '');
     if (verdict && verdict.blocked) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      root.__BlockerShowPopup({
-        kind: verdict.kind,
-        reason: verdict.reason,
-        rule: verdict.rule,
-        safeExitUrl: verdict.safeExitUrl,
-        policy: cachedPolicy
-      });
+      if (verdict.safeExitUrl && (
+        verdict.kind === 'youtube_shorts' ||
+        verdict.kind === 'instagram_reels' ||
+        verdict.kind === 'instagram_explore' ||
+        verdict.kind === 'facebook_reels' ||
+        verdict.kind === 'facebook_watch'
+      )) {
+        redirectToPlatformHome(verdict.safeExitUrl, verdict);
+        return;
+      }
+      if (root.__BlockerShowPopup) {
+        root.__BlockerShowPopup({
+          kind: verdict.kind,
+          reason: verdict.reason,
+          rule: verdict.rule,
+          safeExitUrl: verdict.safeExitUrl,
+          policy: cachedPolicy
+        });
+      }
     }
   }, true);
 
@@ -229,7 +302,39 @@
   });
   window.addEventListener('popstate', function () { checkCurrentUrl(location.href); });
   window.addEventListener('hashchange', function () { checkCurrentUrl(location.href); });
+  window.addEventListener('yt-navigate-start', function () { checkCurrentUrl(location.href); });
   window.addEventListener('yt-navigate-finish', function () { checkCurrentUrl(location.href); });
+
+  let lastCheckedHref = location.href;
+  setInterval(function () {
+    if (document.visibilityState === 'hidden') return;
+    if (location.href !== lastCheckedHref) {
+      lastCheckedHref = location.href;
+      checkCurrentUrl(lastCheckedHref);
+    }
+  }, 250);
+
+  let mutThrottle = null;
+  function startDomObserver() {
+    if (typeof MutationObserver !== 'function' || !document.documentElement) return;
+    const obs = new MutationObserver(function () {
+      if (mutThrottle) return;
+      mutThrottle = setTimeout(function () {
+        mutThrottle = null;
+        if (location.href !== lastCheckedHref) {
+          lastCheckedHref = location.href;
+          checkCurrentUrl(lastCheckedHref);
+        }
+        applyCss(cachedPolicy);
+      }, 200);
+    });
+    obs.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  if (document.documentElement) {
+    startDomObserver();
+  } else {
+    document.addEventListener('DOMContentLoaded', startDomObserver, { once: true });
+  }
 
   if (isInstagramHost()) {
     let igSearchTimer = null;

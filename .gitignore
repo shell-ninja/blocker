@@ -67,3 +67,5 @@ ui/node_modules/
 ui/dist/
 pkgs/
 packaging/windows/win-setup/target/
+.env
+web-ext-artifacts/

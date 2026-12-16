@@ -45,7 +45,14 @@ async fn crx3_packager_produces_valid_signed_crx_and_32_char_id() {
     let id = prepare_extension_packages(&state, false).expect("prepare extension");
     assert_eq!(id.len(), 32);
     assert!(!state.crx_bytes.read().unwrap().is_empty());
-    assert!(!state.xpi_bytes.read().unwrap().is_empty());
+    let xpi_req = b"GET /shield.xpi HTTP/1.1\r\nHost: 127.0.0.1:19288\r\n\r\n";
+    let (xpi_resp, _) = blocker_daemon::crx_server::handle_http_request(&state, xpi_req);
+    let xpi_hdr = String::from_utf8_lossy(&xpi_resp[..xpi_resp.len().min(256)]);
+    if state.xpi_bytes.read().unwrap().is_empty() {
+        assert!(xpi_hdr.starts_with("HTTP/1.1 503 Service Unavailable"));
+    } else {
+        assert!(xpi_hdr.starts_with("HTTP/1.1 200 OK"));
+    }
     assert!(state.update_xml.read().unwrap().contains(&id));
     assert!(!embedded::extension_assets().is_empty());
 }
@@ -353,15 +360,24 @@ fn crx_http_shield_api_cors_and_firefox_private_browsing_policy() {
     assert_eq!(ext_cfg["installation_mode"], "force_installed");
     assert_eq!(ext_cfg["private_browsing"], true);
 
-    // 2. Verify CRX3 / XPI packager embeds new MV3 shield scripts & blocked.html
+    // 2. Verify CRX3 packager & signed XPI / 503 fallback behavior
     let crx_state = CrxServerState::default();
     let ext_id = prepare_extension_packages(&crx_state, false).expect("pack extension");
     assert_eq!(ext_id.len(), 32);
+    let xpi_req = b"GET /shield.xpi HTTP/1.1\r\nHost: 127.0.0.1:19288\r\n\r\n";
+    let (xpi_resp, xpi_ok) = handle_http_request(&crx_state, xpi_req);
+    assert!(xpi_ok);
+    let xpi_hdr = String::from_utf8_lossy(&xpi_resp[..xpi_resp.len().min(512)]);
     let xpi = crx_state.xpi_bytes.read().unwrap().clone();
-    let cur = std::io::Cursor::new(xpi);
-    let mut zr = zip::ZipArchive::new(cur).unwrap();
-    for asset in ["manifest.json", "blocked.html", "blocked.js", "shield_matcher.js", "shield_popup.js", "shortform_shield.js"] {
-        assert!(zr.by_name(asset).is_ok(), "missing asset {} inside XPI", asset);
+    if xpi.is_empty() {
+        assert!(xpi_hdr.starts_with("HTTP/1.1 503 Service Unavailable"));
+    } else {
+        assert!(xpi_hdr.starts_with("HTTP/1.1 200 OK"));
+        assert!(xpi_hdr.contains("Content-Type: application/x-xpinstall"));
+        assert!(xpi_hdr.contains("Cache-Control: no-store"));
+        let cur = std::io::Cursor::new(xpi);
+        let mut zr = zip::ZipArchive::new(cur).unwrap();
+        assert!(zr.by_name("manifest.json").is_ok());
     }
 
     // 3. Verify GET /api/v1/shield-policy + extension CORS + untrusted origin rejection

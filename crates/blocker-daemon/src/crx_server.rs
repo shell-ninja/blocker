@@ -25,6 +25,10 @@ use blocker_core::{embedded, paths, vault};
 use crate::redirect::CLAY_BLOCK_HTML;
 use crate::rulesmgr::RulesMgr;
 
+mod embedded_xpi {
+    include!(concat!(env!("OUT_DIR"), "/embedded_xpi.rs"));
+}
+
 #[derive(Default)]
 pub struct CrxServerState {
     pub active: AtomicBool,
@@ -55,11 +59,17 @@ impl CrxServerState {
     }
 
     pub fn effective_policy_for_user(&self, user_key: &str) -> BrowserShieldPolicy {
-        let mut policy = self
-            .shield_policy
-            .read()
-            .unwrap()
-            .resolve_shield_policy_for_user(user_key);
+        let guard = self.shield_policy.read().unwrap();
+        let effective_key = if user_key == "uid:0"
+            && !guard.per_user_feed_prefs.contains_key("uid:0")
+            && guard.per_user_feed_prefs.contains_key("default")
+        {
+            "default"
+        } else {
+            user_key
+        };
+        let mut policy = guard.resolve_shield_policy_for_user(effective_key);
+        drop(guard);
         let extra_kws = self.extra_keywords.read().unwrap().clone();
         let extra_wls = self.extra_whitelist.read().unwrap().clone();
 
@@ -239,14 +249,27 @@ pub fn manifest_version(assets: &[(&str, Vec<u8>)]) -> String {
             }
         }
     }
-    "2.6".to_string()
+    "2.9".to_string()
 }
 
 pub fn prepare_extension_packages(state: &CrxServerState, write_to_disk: bool) -> Result<String, String> {
     let assets = embedded::extension_assets();
     let version = manifest_version(&assets);
     let zip_bytes = build_extension_zip(&assets, false)?;
-    let xpi_bytes = build_extension_zip(&assets, true)?;
+    let xpi_bytes: Vec<u8> = if let Some(signed) = embedded_xpi::EMBEDDED_SIGNED_XPI {
+        signed.to_vec()
+    } else if let Some(adj) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("shield.xpi")))
+        .and_then(|p| fs::read(p).ok())
+        .filter(|b| !b.is_empty())
+    {
+        adj
+    } else if let Ok(disk) = fs::read(paths::shield_xpi_file()) {
+        disk
+    } else {
+        Vec::new()
+    };
     let priv_key = load_or_generate_key(write_to_disk)?;
     let (crx_bytes, ext_id) = build_crx3(&priv_key, &zip_bytes)?;
 
@@ -264,7 +287,9 @@ pub fn prepare_extension_packages(state: &CrxServerState, write_to_disk: bool) -
         let dir = paths::shield_dir();
         let _ = fs::create_dir_all(&dir);
         let _ = vault::write_atomic(&paths::shield_crx_file(), &crx_bytes, 0o644);
-        let _ = vault::write_atomic(&paths::shield_xpi_file(), &xpi_bytes, 0o644);
+        if !xpi_bytes.is_empty() {
+            let _ = vault::write_atomic(&paths::shield_xpi_file(), &xpi_bytes, 0o644);
+        }
         let _ = vault::write_atomic(
             &paths::shield_ext_id_file(),
             format!("{}\n", ext_id).as_bytes(),
@@ -297,6 +322,7 @@ fn is_allowed_extension_origin(origin: &str) -> bool {
     let o = origin.trim().to_ascii_lowercase();
     o.starts_with("chrome-extension://")
         || o.starts_with("moz-extension://")
+        || o.starts_with("extension://")
         || o.starts_with("http://127.0.0.1")
         || o.starts_with("http://localhost")
 }
@@ -460,7 +486,7 @@ pub fn handle_http_request_for_user(st: &CrxServerState, raw_req: &[u8], user_ke
                 orig
             );
         } else {
-            cors_header = "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n".to_string();
+            cors_header = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n".to_string();
         }
         if method == "OPTIONS" {
             let head = format!(
@@ -477,11 +503,18 @@ pub fn handle_http_request_for_user(st: &CrxServerState, raw_req: &[u8], user_ke
             "application/x-chrome-extension",
             st.crx_bytes.read().unwrap().clone(),
         ),
-        ("GET" | "HEAD", "/shield.xpi") => (
-            "200 OK",
-            "application/x-xpinstall",
-            st.xpi_bytes.read().unwrap().clone(),
-        ),
+        ("GET" | "HEAD", "/shield.xpi") => {
+            let xpi = st.xpi_bytes.read().unwrap().clone();
+            if xpi.is_empty() {
+                (
+                    "503 Service Unavailable",
+                    "text/plain; charset=utf-8",
+                    b"Signed shield.xpi not bundled\n".to_vec(),
+                )
+            } else {
+                ("200 OK", "application/x-xpinstall", xpi)
+            }
+        }
         ("GET" | "HEAD", "/shield_update.xml") => (
             "200 OK",
             "application/xml; charset=utf-8",

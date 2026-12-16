@@ -6,7 +6,35 @@ on:
   pull_request:
 
 jobs:
+  sign-firefox-xpi:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Sign Firefox XPI via AMO (unlisted)
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -n "$AMO_JWT_ISSUER" ] && [ -n "$AMO_JWT_SECRET" ]; then
+            chmod +x scripts/sign-firefox-xpi.sh
+            ./scripts/sign-firefox-xpi.sh
+            python3 -c 'import zipfile; z=zipfile.ZipFile("assets/shield.xpi"); assert "META-INF/mozilla.rsa" in z.namelist()'
+          else
+            echo "AMO secrets not configured; skipping XPI signing for this run"
+          fi
+      - name: Upload signed XPI artifact
+        if: hashFiles('assets/shield.xpi') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-firefox-xpi
+          path: assets/shield.xpi
+          if-no-files-found: ignore
+
   test-rust-and-ui:
+    needs: sign-firefox-xpi
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -14,6 +42,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Download signed XPI artifact (if present)
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: signed-firefox-xpi
+          path: assets
       - name: Install Linux WebKitGTK / Tauri deps
         run: |
           sudo apt-get update
@@ -32,6 +66,7 @@ jobs:
           npx --prefix ui tauri build --bundles deb,rpm,appimage || true
 
   build-windows:
+    needs: sign-firefox-xpi
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +74,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Download signed XPI artifact (if present)
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: signed-firefox-xpi
+          path: assets
       - name: Build UI
         run: |
           npm --prefix ui ci

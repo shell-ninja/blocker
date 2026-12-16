@@ -3,7 +3,30 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
+fn emit_embedded_signed_xpi() {
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let xpi_rel = PathBuf::from("../../assets/shield.xpi");
+    println!("cargo:rerun-if-changed={}", xpi_rel.display());
+
+    let embedded_rs = out_dir.join("embedded_xpi.rs");
+    if let Ok(abs_xpi) = xpi_rel.canonicalize() {
+        let len = fs::metadata(&abs_xpi).map(|m| m.len()).unwrap_or(0);
+        if len > 0 {
+            let escaped = abs_xpi.to_string_lossy().replace('\\', "/");
+            fs::write(
+                &embedded_rs,
+                format!("pub const EMBEDDED_SIGNED_XPI: Option<&[u8]> = Some(include_bytes!(\"{}\" ));\n", escaped),
+            )
+            .unwrap();
+            return;
+        }
+    }
+    println!("cargo:warning=assets/shield.xpi not found; /shield.xpi will return 503 unless an adjacent shield.xpi exists at runtime");
+    fs::write(&embedded_rs, "pub const EMBEDDED_SIGNED_XPI: Option<&[u8]> = None;\n").unwrap();
+}
+
 fn main() {
+    emit_embedded_signed_xpi();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {
         return;

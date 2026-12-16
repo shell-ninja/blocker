@@ -173,11 +173,26 @@
     }
   }
 
-  function matchShortForm(parts, policy) {
+  function normalizePolicy(raw) {
+    const p = raw || {};
+    return Object.assign({}, p, {
+      url_rules: Array.isArray(p.url_rules) ? p.url_rules : (Array.isArray(p.urlRules) ? p.urlRules : []),
+      keyword_rules: Array.isArray(p.keyword_rules) ? p.keyword_rules : (Array.isArray(p.keywordRules) ? p.keywordRules : []),
+      whitelist_rules: Array.isArray(p.whitelist_rules) ? p.whitelist_rules : (Array.isArray(p.whitelistRules) ? p.whitelistRules : []),
+      block_youtube_shorts: Boolean(p.block_youtube_shorts ?? p.youtube_shorts ?? p.blockYoutubeShorts ?? p.youtubeShorts),
+      block_facebook_reels: Boolean(p.block_facebook_reels ?? p.facebook_reels ?? p.blockFacebookReels ?? p.facebookReels),
+      block_facebook_watch: Boolean(p.block_facebook_watch ?? p.facebook_watch ?? p.blockFacebookWatch ?? p.facebookWatch),
+      block_instagram_reels: Boolean(p.block_instagram_reels ?? p.instagram_reels ?? p.blockInstagramReels ?? p.instagramReels),
+      block_instagram_explore: Boolean(p.block_instagram_explore ?? p.instagram_explore ?? p.blockInstagramExplore ?? p.instagramExplore),
+    });
+  }
+
+  function matchShortForm(parts, rawPolicy) {
+    const policy = normalizePolicy(rawPolicy);
     const h = parts.host;
     const p = parts.path;
 
-    if (policy && policy.block_youtube_shorts && (h === 'youtube.com' || h.endsWith('.youtube.com'))) {
+    if (policy.block_youtube_shorts && (h === 'youtube.com' || h.endsWith('.youtube.com'))) {
       if (p === '/shorts' || p.startsWith('/shorts/')) {
         return {
           blocked: true,
@@ -210,13 +225,22 @@
       }
     }
 
-    if (policy && policy.block_facebook_reels && (h === 'facebook.com' || h.endsWith('.facebook.com'))) {
-      if (p === '/reels' || p.startsWith('/reels/') || p.startsWith('/reel/') || p === '/watch/reels' || p.startsWith('/watch/reels/')) {
+    if (h === 'facebook.com' || h.endsWith('.facebook.com')) {
+      if (policy.block_facebook_reels && (p === '/reels' || p.startsWith('/reels/') || p === '/reel' || p.startsWith('/reel/') || p === '/watch/reels' || p.startsWith('/watch/reels/'))) {
         return {
           blocked: true,
           kind: 'facebook_reels',
           reason: 'Facebook Reels Blocked',
           rule: 'block_facebook_reels',
+          safeExitUrl: 'https://www.facebook.com/',
+        };
+      }
+      if (policy.block_facebook_watch && (p === '/watch' || p.startsWith('/watch/'))) {
+        return {
+          blocked: true,
+          kind: 'facebook_watch',
+          reason: 'Facebook Watch Blocked',
+          rule: 'block_facebook_watch',
           safeExitUrl: 'https://www.facebook.com/',
         };
       }
@@ -226,7 +250,7 @@
   }
 
   function evaluate(rawUrl, policy, pageTitle) {
-    const pol = policy || {};
+    const pol = normalizePolicy(policy);
     const parts = parseUrlParts(rawUrl);
     const searchText = extractSearchableText(parts, pageTitle);
     const wlList = Array.isArray(pol.whitelist_rules) ? pol.whitelist_rules : [];
@@ -327,7 +351,7 @@
   }
 
   function evaluateInstagramSearch(inputText, policy) {
-    const pol = policy || {};
+    const pol = normalizePolicy(policy);
     const wlList = Array.isArray(pol.whitelist_rules) ? pol.whitelist_rules : [];
     const kwList = Array.isArray(pol.keyword_rules) ? pol.keyword_rules : [];
     const hay = String(inputText || '').trim().toLowerCase();
@@ -365,6 +389,7 @@
   }
 
   const api = {
+    normalizePolicy: normalizePolicy,
     globMatch: globMatch,
     parseUrlParts: parseUrlParts,
     matchesUrlPattern: matchesUrlPattern,

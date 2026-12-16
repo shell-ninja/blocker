@@ -256,8 +256,9 @@
       }
       const resp = await fetch(DAEMON_API + '/api/v1/shield-policy', { cache: 'no-store' });
       if (!resp.ok) return;
-      const policy = await resp.json();
-      if (!policy || typeof policy !== 'object') return;
+      const rawPolicy = await resp.json();
+      if (!rawPolicy || typeof rawPolicy !== 'object') return;
+      const policy = normalizePolicy(rawPolicy);
       if (chrome.storage && chrome.storage.local) {
         const obj = {};
         obj[STORAGE_KEY_POLICY] = policy;
@@ -265,6 +266,47 @@
         await chrome.storage.local.set(obj);
       }
       await syncCustomDnrRules(policy);
+      pushPolicyToSocialTabs(policy);
+    } catch (_) {}
+  }
+
+  function normalizePolicy(raw) {
+    const p = raw || {};
+    return Object.assign({}, p, {
+      url_rules: Array.isArray(p.url_rules) ? p.url_rules : (Array.isArray(p.urlRules) ? p.urlRules : []),
+      keyword_rules: Array.isArray(p.keyword_rules) ? p.keyword_rules : (Array.isArray(p.keywordRules) ? p.keywordRules : []),
+      whitelist_rules: Array.isArray(p.whitelist_rules) ? p.whitelist_rules : (Array.isArray(p.whitelistRules) ? p.whitelistRules : []),
+      block_youtube_shorts: Boolean(p.block_youtube_shorts ?? p.youtube_shorts ?? p.blockYoutubeShorts ?? p.youtubeShorts),
+      block_facebook_reels: Boolean(p.block_facebook_reels ?? p.facebook_reels ?? p.blockFacebookReels ?? p.facebookReels),
+      block_facebook_watch: Boolean(p.block_facebook_watch ?? p.facebook_watch ?? p.blockFacebookWatch ?? p.facebookWatch),
+      block_instagram_reels: Boolean(p.block_instagram_reels ?? p.instagram_reels ?? p.blockInstagramReels ?? p.instagramReels),
+      block_instagram_explore: Boolean(p.block_instagram_explore ?? p.instagram_explore ?? p.blockInstagramExplore ?? p.instagramExplore),
+    });
+  }
+
+  function pushPolicyToSocialTabs(policy) {
+    if (!chrome.tabs || !chrome.tabs.query || !chrome.tabs.sendMessage) return;
+    try {
+      chrome.tabs.query({
+        url: [
+          '*://*.youtube.com/*',
+          '*://*.instagram.com/*',
+          '*://instagram.com/*',
+          '*://*.facebook.com/*',
+          '*://facebook.com/*'
+        ]
+      }, function(tabs) {
+        if (chrome.runtime.lastError || !Array.isArray(tabs)) return;
+        for (let i = 0; i < tabs.length; i++) {
+          const t = tabs[i];
+          if (t && typeof t.id === 'number' && t.id >= 0) {
+            chrome.tabs.sendMessage(t.id, {
+              type: 'BLOCKER_POLICY_UPDATED',
+              policy: policy
+            }, function() { void chrome.runtime.lastError; });
+          }
+        }
+      });
     } catch (_) {}
   }
 
@@ -308,6 +350,7 @@
     if (chrome.webNavigation.onHistoryStateUpdated) {
       chrome.webNavigation.onHistoryStateUpdated.addListener(function(details) {
         if (details && details.frameId === 0 && details.tabId >= 0) {
+          fetchAndSyncPolicy(false);
           try {
             chrome.tabs.sendMessage(details.tabId, {
               type: 'BLOCKER_URL_UPDATED',
@@ -317,6 +360,22 @@
         }
       });
     }
+  }
+
+  if (chrome.tabs && chrome.tabs.onUpdated) {
+    chrome.tabs.onUpdated.addListener(function(tabId, changeInfo) {
+      if (tabId >= 0 && changeInfo && changeInfo.url) {
+        if (/^https?:\/\/([^/]+\.)?(facebook|instagram|youtube)\.com\//i.test(changeInfo.url)) {
+          fetchAndSyncPolicy(false);
+          try {
+            chrome.tabs.sendMessage(tabId, {
+              type: 'BLOCKER_URL_UPDATED',
+              url: changeInfo.url
+            }, function() { void chrome.runtime.lastError; });
+          } catch (_) {}
+        }
+      }
+    });
   }
 
   if (chrome.runtime && chrome.runtime.onMessage) {
