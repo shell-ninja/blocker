@@ -112,11 +112,65 @@
     }
   }
 
+  function isInstagramHost() {
+    const h = (location.hostname || '').toLowerCase();
+    return h === 'instagram.com' || h.endsWith('.instagram.com');
+  }
+
+  function isInstagramSearchInput(el) {
+    return Boolean(
+      el &&
+        el.matches &&
+        el.matches('input[aria-label*="Search" i], input[placeholder*="Search" i]')
+    );
+  }
+
+  function clearAndBlurInstagramSearchInputs(targetEl) {
+    try {
+      if (isInstagramSearchInput(targetEl)) {
+        targetEl.value = '';
+        targetEl.blur();
+      }
+      const inputs = document.querySelectorAll(
+        'input[aria-label*="Search" i], input[placeholder*="Search" i]'
+      );
+      for (let i = 0; i < inputs.length; i++) {
+        inputs[i].value = '';
+        inputs[i].blur();
+      }
+    } catch (_) {}
+  }
+
+  function triggerInstagramSearchBlock(verdict, inputEl) {
+    clearAndBlurInstagramSearchInputs(inputEl);
+    const onHomeRoot =
+      location.pathname === '/' && !location.search && !location.hash;
+    if (!onHomeRoot && document.documentElement) {
+      document.documentElement.style.visibility = 'hidden';
+    }
+    if (root.__BlockerShowPopup) {
+      root.__BlockerShowPopup({
+        kind: verdict.kind || 'keyword_rule',
+        reason: verdict.reason || 'Keyword Blocked',
+        rule: verdict.rule || '',
+        safeExitUrl: 'https://www.instagram.com/',
+        policy: cachedPolicy
+      });
+    }
+    if (!onHomeRoot) {
+      window.location.replace('https://www.instagram.com/');
+    }
+  }
+
   function checkCurrentUrl(candidateUrl) {
     if (!root.__BlockerMatcher || !root.__BlockerShowPopup) return;
     const targetUrl = candidateUrl || location.href;
     const verdict = root.__BlockerMatcher.evaluate(targetUrl, cachedPolicy, document.title);
     if (verdict && verdict.blocked) {
+      if (isInstagramHost() && verdict.kind === 'keyword_rule') {
+        triggerInstagramSearchBlock(verdict, null);
+        return;
+      }
       root.__BlockerShowPopup({
         kind: verdict.kind,
         reason: verdict.reason,
@@ -176,6 +230,57 @@
   window.addEventListener('popstate', function () { checkCurrentUrl(location.href); });
   window.addEventListener('hashchange', function () { checkCurrentUrl(location.href); });
   window.addEventListener('yt-navigate-finish', function () { checkCurrentUrl(location.href); });
+
+  if (isInstagramHost()) {
+    let igSearchTimer = null;
+
+    function checkIgSearchInput(el) {
+      if (!el || !root.__BlockerMatcher || !root.__BlockerMatcher.evaluateInstagramSearch) return false;
+      const val = String(el.value || '').trim();
+      if (!val) return false;
+      const verdict = root.__BlockerMatcher.evaluateInstagramSearch(val, cachedPolicy);
+      if (verdict && verdict.blocked) {
+        triggerInstagramSearchBlock(verdict, el);
+        return true;
+      }
+      return false;
+    }
+
+    document.addEventListener('input', function (e) {
+      const el = e.target;
+      if (!isInstagramSearchInput(el)) return;
+      if (igSearchTimer) clearTimeout(igSearchTimer);
+      igSearchTimer = setTimeout(function () {
+        checkIgSearchInput(el);
+      }, 150);
+    }, true);
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      const el = e.target;
+      if (!isInstagramSearchInput(el)) return;
+      if (igSearchTimer) clearTimeout(igSearchTimer);
+      if (checkIgSearchInput(el)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+
+    document.addEventListener('submit', function (e) {
+      const form = e.target;
+      const inp =
+        (form && form.querySelector
+          ? form.querySelector('input[aria-label*="Search" i], input[placeholder*="Search" i]')
+          : null) ||
+        document.querySelector('input[aria-label*="Search" i], input[placeholder*="Search" i]');
+      if (inp && checkIgSearchInput(inp)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+  }
 
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener(function (msg) {

@@ -26,7 +26,7 @@ const ITEMS: { id: NavPage; label: string; renderIcon: (size: number) => React.R
 export const SidebarDock: React.FC<SidebarDockProps> = ({ page, onSelect, status }) => {
   return (
     <aside className="clay-sidebar">
-      <div>
+      <div className="sidebar-top">
         <div className="brand-row">
           <div className="squircle-badge" style={{ width: 46, height: 46, borderRadius: 16, padding: 4 }}>
             <img src="/blocker-icon.png" alt="Blocker" className="brand-logo" />

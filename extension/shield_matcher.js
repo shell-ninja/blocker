@@ -130,6 +130,32 @@
     return (c >= 48 && c <= 57) || (c >= 97 && c <= 122);
   }
 
+  function isInstagramHost(host) {
+    const h = String(host || '').toLowerCase();
+    return h === 'instagram.com' || h.endsWith('.instagram.com');
+  }
+
+  function isInstagramSearchOrSlugRoute(parts) {
+    const p = String((parts && parts.path) || '/').toLowerCase();
+    if (p === '/explore/search/keyword' || p.startsWith('/explore/search/') || p.startsWith('/explore/tags/')) {
+      return true;
+    }
+    if (/^\/[a-z0-9._]+\/?$/.test(p)) {
+      return !/^\/(p|reel|reels|stories|direct|accounts|explore|api|about|legal|developer)\/?$/.test(p);
+    }
+    return false;
+  }
+
+  // Whole-word match + compound-token substring match on Instagram handles/hashtags/searches
+  // (short < 4 char keywords stay whole-word only to avoid false positives).
+  function instagramKeywordMatch(haystack, rawKeyword) {
+    const kw = String(rawKeyword || '').replace(/^kw:/i, '').trim().toLowerCase();
+    if (!kw) return false;
+    if (wholeWordMatch(haystack, kw)) return true;
+    if (kw.length >= 4 && String(haystack || '').toLowerCase().includes(kw)) return true;
+    return false;
+  }
+
   // Strict whole-word boundary matching (prevents substring false positives)
   function wholeWordMatch(haystack, rawKeyword) {
     const kw = String(rawKeyword || '').replace(/^kw:/i, '').trim().toLowerCase();
@@ -254,17 +280,22 @@
       }
     }
 
-    // 4. Whole-word Keyword rules
+    const onIgSearchOrSlug = isInstagramHost(parts.host) && isInstagramSearchOrSlugRoute(parts);
+
+    // 4. Keyword rules (compound-aware on Instagram search/tag/profile routes)
     for (let i = 0; i < kwList.length; i++) {
       const raw = String(kwList[i] || '').trim().toLowerCase();
       if (!raw || raw.startsWith('!')) continue;
-      if (wholeWordMatch(searchText, raw)) {
+      const hit = onIgSearchOrSlug
+        ? instagramKeywordMatch(searchText, raw)
+        : wholeWordMatch(searchText, raw);
+      if (hit) {
         return {
           blocked: true,
           kind: 'keyword_rule',
           reason: 'Keyword Blocked',
           rule: raw,
-          safeExitUrl: null,
+          safeExitUrl: isInstagramHost(parts.host) ? 'https://www.instagram.com/' : null,
         };
       }
     }
@@ -295,15 +326,55 @@
     return { blocked: false, kind: 'allowed', reason: 'allowed', rule: null, safeExitUrl: null };
   }
 
+  function evaluateInstagramSearch(inputText, policy) {
+    const pol = policy || {};
+    const wlList = Array.isArray(pol.whitelist_rules) ? pol.whitelist_rules : [];
+    const kwList = Array.isArray(pol.keyword_rules) ? pol.keyword_rules : [];
+    const hay = String(inputText || '').trim().toLowerCase();
+    if (!hay) {
+      return { blocked: false, kind: 'allowed', reason: 'allowed', rule: null, safeExitUrl: null };
+    }
+
+    for (let i = 0; i < wlList.length; i++) {
+      const w = String(wlList[i] || '').trim().toLowerCase();
+      const body = w.startsWith('!') ? w.slice(1) : w;
+      if (body.startsWith('kw:') && wholeWordMatch(hay, body.slice(3))) {
+        return { blocked: false, whitelisted: true, kind: 'allowed', reason: 'Whitelisted', rule: w };
+      }
+    }
+    for (let i = 0; i < kwList.length; i++) {
+      const k = String(kwList[i] || '').trim().toLowerCase();
+      if (k.startsWith('!') && wholeWordMatch(hay, k.slice(1))) {
+        return { blocked: false, whitelisted: true, kind: 'allowed', reason: 'Whitelisted', rule: k };
+      }
+    }
+    for (let i = 0; i < kwList.length; i++) {
+      const raw = String(kwList[i] || '').trim().toLowerCase();
+      if (!raw || raw.startsWith('!')) continue;
+      if (instagramKeywordMatch(hay, raw)) {
+        return {
+          blocked: true,
+          kind: 'keyword_rule',
+          reason: 'Keyword Blocked',
+          rule: raw,
+          safeExitUrl: 'https://www.instagram.com/',
+        };
+      }
+    }
+    return { blocked: false, kind: 'allowed', reason: 'allowed', rule: null, safeExitUrl: null };
+  }
+
   const api = {
     globMatch: globMatch,
     parseUrlParts: parseUrlParts,
     matchesUrlPattern: matchesUrlPattern,
     wholeWordMatch: wholeWordMatch,
+    instagramKeywordMatch: instagramKeywordMatch,
     extractSearchableText: extractSearchableText,
     matchShortForm: matchShortForm,
     evaluate: evaluate,
     evaluateSearchText: evaluateSearchText,
+    evaluateInstagramSearch: evaluateInstagramSearch,
   };
 
   if (typeof module !== 'undefined' && module.exports) {

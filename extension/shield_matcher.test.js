@@ -116,3 +116,37 @@ test('Zero youtu.be redirect URLs remain in extension scripts', () => {
     assert.ok(!body.includes('youtu.be/'), 'Unexpected youtu.be link in ' + f);
   }
 });
+
+test('Instagram search, tags, and compound usernames match blocked keywords & redirect home', () => {
+  const igPolicy = {
+    url_rules: [],
+    keyword_rules: ['kw:busty', 'kw:sex', 'kw:gamble'],
+    whitelist_rules: ['!kw:essex'],
+    block_instagram_reels: false,
+    block_instagram_explore: false,
+  };
+
+  // Search drawer input: exact and compound handles/hashtags
+  assert.strictEqual(matcher.evaluateInstagramSearch('bustygirl', igPolicy).blocked, true);
+  assert.strictEqual(matcher.evaluateInstagramSearch('#busty_pics', igPolicy).blocked, true);
+  assert.strictEqual(matcher.evaluateInstagramSearch('', igPolicy).blocked, false);
+
+  // Short (< 4 chars) keyword keeps whole-word safeguard on compound words
+  assert.strictEqual(matcher.evaluateInstagramSearch('essex_news', igPolicy).blocked, false);
+
+  // URL / SPA routes: /explore/search/keyword/, /explore/tags/, and /<username>/
+  const qHit = matcher.evaluate('https://www.instagram.com/explore/search/keyword/?q=bustygirl', igPolicy);
+  assert.strictEqual(qHit.blocked, true);
+  assert.strictEqual(qHit.safeExitUrl, 'https://www.instagram.com/');
+
+  const tagHit = matcher.evaluate('https://www.instagram.com/explore/tags/busty_pics/', igPolicy);
+  assert.strictEqual(tagHit.blocked, true);
+  assert.strictEqual(tagHit.safeExitUrl, 'https://www.instagram.com/');
+
+  const profHit = matcher.evaluate('https://www.instagram.com/bustygirl/', igPolicy);
+  assert.strictEqual(profHit.blocked, true);
+  assert.strictEqual(profHit.safeExitUrl, 'https://www.instagram.com/');
+
+  const safeProf = matcher.evaluate('https://www.instagram.com/rustlang/', igPolicy);
+  assert.strictEqual(safeProf.blocked, false);
+});
