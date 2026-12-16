@@ -270,3 +270,19 @@ export interface InstallServiceArgs {
   upstream?: string;
   redirect_url?: string;
 }
+
+export interface DetectedBrowser {
+  id: string;
+  name: string;
+  family: "gecko" | "chromium" | string;
+  installed: boolean;
+  protected: boolean;
+  running: boolean;
+  policy_path: string;
+  note: string | null;
+}
+
+export interface BrowserListResult {
+  browsers: DetectedBrowser[];
+  auto_protect_new_browsers: boolean;
+}

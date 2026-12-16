@@ -37,6 +37,10 @@ pub enum IpcRequest {
     TestAlert,
     RefreshBrowserPolicies,
     ClearBrowserExtensionCache,
+    GetBrowsers,
+    SetBrowserProtected { id: String, enabled: bool, password: Option<String> },
+    ProtectAllBrowsers,
+    SetAutoProtectNewBrowsers { enabled: bool, password: Option<String> },
     StopDaemon { password: Option<String>, upgrade: bool },
     Uninstall { password: Option<String> },
     ExportDiagnostics,
@@ -101,7 +105,26 @@ pub enum IpcPayload {
     RulesList(RulesListResult),
     ShieldPolicy(BrowserShieldPolicy),
     CurfewConfig(CurfewConfig),
+    Browsers(BrowserListResult),
     Diagnostics(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedBrowser {
+    pub id: String,
+    pub name: String,
+    pub family: String,
+    pub installed: bool,
+    pub protected: bool,
+    pub running: bool,
+    pub policy_path: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserListResult {
+    pub browsers: Vec<DetectedBrowser>,
+    pub auto_protect_new_browsers: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

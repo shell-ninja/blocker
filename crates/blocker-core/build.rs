@@ -123,6 +123,10 @@ fn main() {
         "reddit_main.js",
         "search_guard.js",
         "page_watchdog.js",
+        "icons/icon16.png",
+        "icons/icon32.png",
+        "icons/icon48.png",
+        "icons/icon128.png",
     ];
 
     let mut generated = String::new();

@@ -765,9 +765,108 @@ pub fn handle_json_request_for_user(ctx: &DaemonCtx, req: IpcRequest, user_key: 
         }
         IpcRequest::RefreshBrowserPolicies => {
             let cfg = ctx.engine.config();
-            protect::policies_apply(&cfg);
+            let disabled = ctx.shield_policy.read().unwrap().disabled_browsers.clone();
+            protect::policies_apply_with_disabled(&cfg, &disabled);
             (
                 IpcResponse::ok("browser enterprise policies refreshed", None),
+                None,
+            )
+        }
+        IpcRequest::GetBrowsers => {
+            let sp = ctx.shield_policy.read().unwrap();
+            let browsers = protect::detect_browsers(&sp.disabled_browsers);
+            (
+                IpcResponse::ok(
+                    "ok",
+                    Some(IpcPayload::Browsers(blocker_core::ipc::BrowserListResult {
+                        browsers,
+                        auto_protect_new_browsers: sp.auto_protect_new_browsers,
+                    })),
+                ),
+                None,
+            )
+        }
+        IpcRequest::SetBrowserProtected { id, enabled, password } => {
+            let cfg = ctx.engine.config();
+            let mut next = ctx.shield_policy.read().unwrap().clone();
+            let currently_disabled = next.disabled_browsers.iter().any(|d| d == &id);
+            if !enabled && !currently_disabled {
+                let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
+                if !auth.ok() {
+                    return (map_lock_err(auth), None);
+                }
+            }
+            if enabled {
+                next.disabled_browsers.retain(|d| d != &id);
+            } else if !currently_disabled {
+                next.disabled_browsers.push(id.clone());
+            }
+            if let Err(e) = protect::apply_browser_policy(&id, enabled, &cfg) {
+                return (IpcResponse::err("ERROR", e), None);
+            }
+            let _ = next.save_to_vault();
+            *ctx.shield_policy.write().unwrap() = next.clone();
+            sync_crx_shield(ctx);
+            let browsers = protect::detect_browsers(&next.disabled_browsers);
+            (
+                IpcResponse::ok(
+                    if enabled {
+                        format!("{} protection enabled", id)
+                    } else {
+                        format!("{} protection disabled", id)
+                    },
+                    Some(IpcPayload::Browsers(blocker_core::ipc::BrowserListResult {
+                        browsers,
+                        auto_protect_new_browsers: next.auto_protect_new_browsers,
+                    })),
+                ),
+                None,
+            )
+        }
+        IpcRequest::ProtectAllBrowsers => {
+            let cfg = ctx.engine.config();
+            let mut next = ctx.shield_policy.read().unwrap().clone();
+            next.disabled_browsers.clear();
+            protect::policies_apply_with_disabled(&cfg, &next.disabled_browsers);
+            let _ = next.save_to_vault();
+            *ctx.shield_policy.write().unwrap() = next.clone();
+            sync_crx_shield(ctx);
+            let browsers = protect::detect_browsers(&next.disabled_browsers);
+            (
+                IpcResponse::ok(
+                    "All detected browsers protected",
+                    Some(IpcPayload::Browsers(blocker_core::ipc::BrowserListResult {
+                        browsers,
+                        auto_protect_new_browsers: next.auto_protect_new_browsers,
+                    })),
+                ),
+                None,
+            )
+        }
+        IpcRequest::SetAutoProtectNewBrowsers { enabled, password } => {
+            let mut next = ctx.shield_policy.read().unwrap().clone();
+            if !enabled && next.auto_protect_new_browsers {
+                let auth = ctx.lock.authorize_action(password.as_deref().unwrap_or(""));
+                if !auth.ok() {
+                    return (map_lock_err(auth), None);
+                }
+            }
+            next.auto_protect_new_browsers = enabled;
+            let _ = next.save_to_vault();
+            *ctx.shield_policy.write().unwrap() = next.clone();
+            let browsers = protect::detect_browsers(&next.disabled_browsers);
+            (
+                IpcResponse::ok(
+                    if enabled {
+                        "Auto-protect new browsers enabled"
+                    } else {
+                        "Auto-protect new browsers disabled"
+                    },
+                    Some(IpcPayload::Browsers(blocker_core::ipc::BrowserListResult {
+                        browsers,
+                        auto_protect_new_browsers: next.auto_protect_new_browsers,
+                    })),
+                ),
                 None,
             )
         }

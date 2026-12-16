@@ -288,6 +288,33 @@ pub async fn clear_browser_cache() -> Result<IpcResponse, String> {
 }
 
 #[tauri::command]
+pub async fn get_browsers() -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::GetBrowsers).await
+}
+
+#[tauri::command]
+pub async fn set_browser_protected(
+    id: String,
+    enabled: bool,
+    password: Option<String>,
+) -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::SetBrowserProtected { id, enabled, password }).await
+}
+
+#[tauri::command]
+pub async fn protect_all_browsers() -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::ProtectAllBrowsers).await
+}
+
+#[tauri::command]
+pub async fn set_auto_protect_new_browsers(
+    enabled: bool,
+    password: Option<String>,
+) -> Result<IpcResponse, String> {
+    call_daemon(IpcRequest::SetAutoProtectNewBrowsers { enabled, password }).await
+}
+
+#[tauri::command]
 pub async fn stop_daemon(
     password: Option<String>,
     upgrade: bool,

@@ -350,15 +350,18 @@ fn ipc_ratchet_rulesmgr_and_vault_roundtrip() {
 fn crx_http_shield_api_cors_and_firefox_private_browsing_policy() {
     use blocker_core::shield::BrowserShieldPolicy;
     use blocker_daemon::crx_server::{handle_http_request, prepare_extension_packages, CrxServerState};
-    use blocker_daemon::protect_linux::policy_json;
 
-    // 1. Verify Firefox enterprise policy includes force_installed AND private_browsing: true
     let cfg = Config::default();
-    let ff_policy_raw = policy_json(true, &cfg);
-    let ff_json: serde_json::Value = serde_json::from_str(&ff_policy_raw).unwrap();
-    let ext_cfg = &ff_json["policies"]["ExtensionSettings"]["blocker-shield@blocker.local"];
-    assert_eq!(ext_cfg["installation_mode"], "force_installed");
-    assert_eq!(ext_cfg["private_browsing"], true);
+    // 1. Verify Firefox enterprise policy includes force_installed AND private_browsing: true
+    #[cfg(unix)]
+    {
+        use blocker_daemon::protect_linux::policy_json;
+        let ff_policy_raw = policy_json(true, &cfg);
+        let ff_json: serde_json::Value = serde_json::from_str(&ff_policy_raw).unwrap();
+        let ext_cfg = &ff_json["policies"]["ExtensionSettings"]["blocker-shield@blocker.local"];
+        assert_eq!(ext_cfg["installation_mode"], "force_installed");
+        assert_eq!(ext_cfg["private_browsing"], true);
+    }
 
     // 2. Verify CRX3 packager & signed XPI / 503 fallback behavior
     let crx_state = CrxServerState::default();
@@ -463,4 +466,30 @@ fn proc_net_tcp_parser_resolves_client_row_uid_and_ignores_root_server_row() {
 ";
     let uid = parse_proc_net_tcp_client_uid(sample_proc_tcp, 50354, 19288, false);
     assert_eq!(uid, Some(1001), "must select browser client socket UID (1001), not root server socket (0)");
+}
+
+#[cfg(unix)]
+#[test]
+fn zen_gecko_deep_merge_preserves_vendor_keys_and_cleanly_removes_only_blocker() {
+    use blocker_daemon::protect_linux::{merge_gecko_policies_json, remove_gecko_blocker_keys};
+    let cfg = Config::default();
+    let vendor_seed = r#"{"policies":{"DisableAppUpdate":true,"DontCheckDefaultBrowser":true}}"#;
+    let merged = merge_gecko_policies_json(None, Some(vendor_seed), &cfg);
+    let val: serde_json::Value = serde_json::from_str(&merged).unwrap();
+    assert_eq!(val["policies"]["DisableAppUpdate"], true);
+    assert_eq!(val["policies"]["DontCheckDefaultBrowser"], true);
+    assert_eq!(val["policies"]["BlockAboutConfig"], true);
+    assert_eq!(val["policies"]["BlockAboutAddons"], true);
+    assert_eq!(val["policies"]["IPProtectionAvailable"], false);
+    assert_eq!(
+        val["policies"]["ExtensionSettings"]["blocker-shield@blocker.local"]["installation_mode"],
+        "force_installed"
+    );
+
+    let cleaned = remove_gecko_blocker_keys(&merged).expect("vendor keys should remain");
+    let cval: serde_json::Value = serde_json::from_str(&cleaned).unwrap();
+    assert_eq!(cval["policies"]["DisableAppUpdate"], true);
+    assert_eq!(cval["policies"]["DontCheckDefaultBrowser"], true);
+    assert!(cval["policies"].get("ExtensionSettings").is_none());
+    assert!(cval["policies"].get("BlockAboutConfig").is_none());
 }

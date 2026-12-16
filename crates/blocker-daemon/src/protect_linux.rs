@@ -567,21 +567,278 @@ pub fn policy_json(firefox: bool, cfg: &Config) -> String {
     serde_json::to_string_pretty(&serde_json::Value::Object(root)).unwrap() + "\n"
 }
 
-const POLICY_TARGETS: &[(&str, &str, bool)] = &[
-    ("/etc/firefox/policies", "policies.json", true),
-    ("/etc/librewolf/policies", "policies.json", true),
-    ("/etc/opt/chrome/policies/managed", "blocker.json", false),
-    ("/etc/chromium/policies/managed", "blocker.json", false),
-    ("/etc/chromium-browser/policies/managed", "blocker.json", false),
-    ("/etc/brave/policies/managed", "blocker.json", false),
-    ("/etc/brave-browser/policies/managed", "blocker.json", false),
-    ("/etc/brave-origin/policies/managed", "blocker.json", false),
-    ("/etc/opt/edge/policies/managed", "blocker.json", false),
-    ("/etc/vivaldi/policies/managed", "blocker.json", false),
-    ("/etc/opt/vivaldi/policies/managed", "blocker.json", false),
+struct LinuxBrowserSpec {
+    id: &'static str,
+    name: &'static str,
+    family: &'static str,
+    bins: &'static [&'static str],
+    opt_bins: &'static [&'static str],
+    desktop_tokens: &'static [&'static str],
+    flatpak_ids: &'static [&'static str],
+    proc_tokens: &'static [&'static str],
+    policy_paths: &'static [&'static str],
+    vendor_seeds: &'static [&'static str],
+}
+
+const LINUX_BROWSERS: &[LinuxBrowserSpec] = &[
+    LinuxBrowserSpec {
+        id: "firefox",
+        name: "Mozilla Firefox",
+        family: "gecko",
+        bins: &["firefox", "firefox-esr", "firefox-developer-edition"],
+        opt_bins: &["/opt/firefox/firefox"],
+        desktop_tokens: &["firefox"],
+        flatpak_ids: &["org.mozilla.firefox"],
+        proc_tokens: &["firefox"],
+        policy_paths: &["/etc/firefox/policies/policies.json"],
+        vendor_seeds: &["/usr/lib/firefox/distribution/policies.json"],
+    },
+    LinuxBrowserSpec {
+        id: "zen",
+        name: "Zen Browser",
+        family: "gecko",
+        bins: &["zen-browser", "zen"],
+        opt_bins: &["/opt/zen-browser-bin/zen", "/opt/zen/zen", "/opt/zen-browser/zen"],
+        desktop_tokens: &["zen-browser", "zen.desktop", "app.zen_browser.zen"],
+        flatpak_ids: &["app.zen_browser.zen"],
+        proc_tokens: &["zen-bin", "zen-browser"],
+        policy_paths: &["/etc/zen/policies/policies.json"],
+        vendor_seeds: &[
+            "/opt/zen-browser-bin/distribution/policies.json",
+            "/opt/zen/distribution/policies.json",
+            "/opt/zen-browser/distribution/policies.json",
+        ],
+    },
+    LinuxBrowserSpec {
+        id: "librewolf",
+        name: "LibreWolf",
+        family: "gecko",
+        bins: &["librewolf"],
+        opt_bins: &["/opt/librewolf/librewolf"],
+        desktop_tokens: &["librewolf"],
+        flatpak_ids: &["io.gitlab.librewolf-community"],
+        proc_tokens: &["librewolf"],
+        policy_paths: &["/etc/librewolf/policies/policies.json"],
+        vendor_seeds: &[],
+    },
+    LinuxBrowserSpec {
+        id: "floorp",
+        name: "Floorp",
+        family: "gecko",
+        bins: &["floorp"],
+        opt_bins: &["/opt/floorp/floorp"],
+        desktop_tokens: &["floorp"],
+        flatpak_ids: &["one.ablaze.floorp"],
+        proc_tokens: &["floorp"],
+        policy_paths: &["/etc/floorp/policies/policies.json"],
+        vendor_seeds: &[],
+    },
+    LinuxBrowserSpec {
+        id: "waterfox",
+        name: "Waterfox",
+        family: "gecko",
+        bins: &["waterfox", "waterfox-g"],
+        opt_bins: &["/opt/waterfox/waterfox"],
+        desktop_tokens: &["waterfox"],
+        flatpak_ids: &["net.waterfox.waterfox"],
+        proc_tokens: &["waterfox"],
+        policy_paths: &["/etc/waterfox/policies/policies.json"],
+        vendor_seeds: &[],
+    },
+    LinuxBrowserSpec {
+        id: "chrome",
+        name: "Google Chrome",
+        family: "chromium",
+        bins: &["google-chrome", "google-chrome-stable"],
+        opt_bins: &["/opt/google/chrome/chrome"],
+        desktop_tokens: &["google-chrome"],
+        flatpak_ids: &["com.google.Chrome"],
+        proc_tokens: &["chrome"],
+        policy_paths: &["/etc/opt/chrome/policies/managed/blocker.json"],
+        vendor_seeds: &[],
+    },
+    LinuxBrowserSpec {
+        id: "chromium",
+        name: "Chromium",
+        family: "chromium",
+        bins: &["chromium", "chromium-browser"],
+        opt_bins: &[],
+        desktop_tokens: &["chromium"],
+        flatpak_ids: &["org.chromium.Chromium"],
+        proc_tokens: &["chromium"],
+        policy_paths: &[
+            "/etc/chromium/policies/managed/blocker.json",
+            "/etc/chromium-browser/policies/managed/blocker.json",
+        ],
+        vendor_seeds: &[],
+    },
+    LinuxBrowserSpec {
+        id: "brave",
+        name: "Brave Browser",
+        family: "chromium",
+        bins: &["brave", "brave-browser"],
+        opt_bins: &["/opt/brave.com/brave/brave"],
+        desktop_tokens: &["brave-browser"],
+        flatpak_ids: &["com.brave.Browser"],
+        proc_tokens: &["brave"],
+        policy_paths: &[
+            "/etc/brave/policies/managed/blocker.json",
+            "/etc/brave-browser/policies/managed/blocker.json",
+            "/etc/brave-origin/policies/managed/blocker.json",
+        ],
+        vendor_seeds: &[],
+    },
+    LinuxBrowserSpec {
+        id: "vivaldi",
+        name: "Vivaldi",
+        family: "chromium",
+        bins: &["vivaldi", "vivaldi-stable"],
+        opt_bins: &["/opt/vivaldi/vivaldi"],
+        desktop_tokens: &["vivaldi"],
+        flatpak_ids: &["com.vivaldi.Vivaldi"],
+        proc_tokens: &["vivaldi"],
+        policy_paths: &[
+            "/etc/vivaldi/policies/managed/blocker.json",
+            "/etc/opt/vivaldi/policies/managed/blocker.json",
+            "/etc/chromium/policies/managed/blocker.json",
+        ],
+        vendor_seeds: &[],
+    },
+    LinuxBrowserSpec {
+        id: "edge",
+        name: "Microsoft Edge",
+        family: "chromium",
+        bins: &["microsoft-edge", "microsoft-edge-stable"],
+        opt_bins: &["/opt/microsoft/msedge/msedge"],
+        desktop_tokens: &["microsoft-edge"],
+        flatpak_ids: &["com.microsoft.Edge"],
+        proc_tokens: &["msedge"],
+        policy_paths: &["/etc/opt/edge/policies/managed/blocker.json"],
+        vendor_seeds: &[],
+    },
+    LinuxBrowserSpec {
+        id: "opera",
+        name: "Opera",
+        family: "chromium",
+        bins: &["opera"],
+        opt_bins: &["/opt/opera/opera"],
+        desktop_tokens: &["opera"],
+        flatpak_ids: &[],
+        proc_tokens: &["opera"],
+        policy_paths: &["/etc/opera/policies/managed/blocker.json"],
+        vendor_seeds: &[],
+    },
 ];
 
-pub fn policies_apply(cfg: &Config) {
+/// Deep-merge Blocker's Gecko policies into an existing or vendor-seeded `policies.json`
+/// without wiping vendor keys such as Zen's `DisableAppUpdate: true`.
+pub fn merge_gecko_policies_json(
+    existing_json: Option<&str>,
+    vendor_seed_json: Option<&str>,
+    cfg: &Config,
+) -> String {
+    let mut root_obj = existing_json
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .or_else(|| vendor_seed_json.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()))
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    root_obj.insert("blocker-managed".to_string(), serde_json::json!(true));
+
+    let mut policies = root_obj
+        .get("policies")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+
+    policies.insert(
+        "DNSOverHTTPS".to_string(),
+        serde_json::json!({ "Enabled": false, "Locked": true }),
+    );
+    policies.insert("BlockAboutConfig".to_string(), serde_json::json!(true));
+    policies.insert("BlockAboutAddons".to_string(), serde_json::json!(true));
+    policies.insert("IPProtectionAvailable".to_string(), serde_json::json!(false));
+    policies.insert("DisablePrivateBrowsing".to_string(), serde_json::json!(true));
+
+    let mut ext_settings = policies
+        .get("ExtensionSettings")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    ext_settings.insert(
+        "blocker-shield@blocker.local".to_string(),
+        serde_json::json!({
+            "installation_mode": "force_installed",
+            "install_url": "http://127.0.0.1:19288/shield.xpi",
+            "private_browsing": true
+        }),
+    );
+    policies.insert("ExtensionSettings".to_string(), serde_json::Value::Object(ext_settings));
+
+    let blocks = build_blocked_urls(true, cfg);
+    if !blocks.is_empty() {
+        let mut wf = policies
+            .get("WebsiteFilter")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        wf.insert("Block".to_string(), serde_json::json!(blocks));
+        policies.insert("WebsiteFilter".to_string(), serde_json::Value::Object(wf));
+    }
+
+    root_obj.insert("policies".to_string(), serde_json::Value::Object(policies));
+    serde_json::to_string_pretty(&serde_json::Value::Object(root_obj)).unwrap() + "\n"
+}
+
+/// Remove only Blocker's keys from a Gecko `policies.json`, preserving vendor keys.
+/// Returns `None` if no non-Blocker keys remain (file can be removed).
+pub fn remove_gecko_blocker_keys(existing_json: &str) -> Option<String> {
+    let mut root_obj = serde_json::from_str::<serde_json::Value>(existing_json)
+        .ok()?
+        .as_object()?
+        .clone();
+    root_obj.remove("blocker-managed");
+
+    if let Some(mut policies) = root_obj
+        .get("policies")
+        .and_then(|v| v.as_object())
+        .cloned()
+    {
+        policies.remove("DNSOverHTTPS");
+        policies.remove("BlockAboutConfig");
+        policies.remove("BlockAboutAddons");
+        policies.remove("IPProtectionAvailable");
+        policies.remove("DisablePrivateBrowsing");
+        policies.remove("WebsiteFilter");
+
+        if let Some(mut ext) = policies
+            .get("ExtensionSettings")
+            .and_then(|v| v.as_object())
+            .cloned()
+        {
+            ext.remove("blocker-shield@blocker.local");
+            if ext.is_empty() {
+                policies.remove("ExtensionSettings");
+            } else {
+                policies.insert("ExtensionSettings".to_string(), serde_json::Value::Object(ext));
+            }
+        }
+
+        if policies.is_empty() {
+            root_obj.remove("policies");
+        } else {
+            root_obj.insert("policies".to_string(), serde_json::Value::Object(policies));
+        }
+    }
+
+    if root_obj.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string_pretty(&serde_json::Value::Object(root_obj)).unwrap() + "\n")
+    }
+}
+
+fn effective_cfg_for_policies(cfg: &Config) -> Config {
     let mut effective = cfg.clone();
     if effective.shield_ext_id.is_empty() {
         if let Ok(id) = fs::read_to_string(paths::shield_ext_id_file()) {
@@ -591,35 +848,221 @@ pub fn policies_apply(cfg: &Config) {
             }
         }
     }
-    for &(dir, file, firefox) in POLICY_TARGETS {
-        let p = Path::new(dir).join(file);
-        if firefox && p.exists() {
-            if let Ok(cur) = fs::read_to_string(&p) {
-                if !cur.contains("blocker-managed") {
-                    continue;
+    effective
+}
+
+fn read_first_existing(paths_list: &[&str]) -> Option<String> {
+    for &p in paths_list {
+        if let Ok(txt) = fs::read_to_string(p) {
+            return Some(txt);
+        }
+    }
+    None
+}
+
+fn write_browser_spec(spec: &LinuxBrowserSpec, effective: &Config) {
+    if spec.family == "gecko" {
+        for &p_str in spec.policy_paths {
+            let p = Path::new(p_str);
+            let existing = fs::read_to_string(p).ok();
+            let seed = if existing.is_none() {
+                read_first_existing(spec.vendor_seeds)
+            } else {
+                None
+            };
+            let want = merge_gecko_policies_json(existing.as_deref(), seed.as_deref(), effective);
+            ensure_file(p, &want, 0o644);
+        }
+    } else {
+        let want = policy_json(false, effective);
+        for &p_str in spec.policy_paths {
+            ensure_file(Path::new(p_str), &want, 0o644);
+        }
+    }
+}
+
+fn remove_browser_spec(spec: &LinuxBrowserSpec) {
+    for &p_str in spec.policy_paths {
+        let p = Path::new(p_str);
+        if !p.exists() {
+            continue;
+        }
+        if spec.family == "gecko" {
+            if let Ok(cur) = fs::read_to_string(p) {
+                set_immutable(p, false);
+                match remove_gecko_blocker_keys(&cur) {
+                    Some(remaining) => {
+                        let _ = fs::write(p, remaining);
+                    }
+                    None => {
+                        let _ = fs::remove_file(p);
+                    }
+                }
+            }
+        } else {
+            set_immutable(p, false);
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+fn desktop_files_lower() -> Vec<String> {
+    let mut out = Vec::new();
+    for dir in [
+        "/usr/share/applications",
+        "/usr/local/share/applications",
+    ] {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                if let Some(name) = ent.file_name().to_str() {
+                    if name.ends_with(".desktop") {
+                        out.push(name.to_ascii_lowercase());
+                    }
                 }
             }
         }
-        let want = policy_json(firefox, &effective);
-        ensure_file(&p, &want, 0o644);
+    }
+    out
+}
+
+fn flatpak_apps_lower() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(o) = Command::new("flatpak").args(["list", "--app", "--columns=application"]).output() {
+        if o.status.success() {
+            for line in String::from_utf8_lossy(&o.stdout).lines() {
+                let t = line.trim().to_ascii_lowercase();
+                if !t.is_empty() {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn running_proc_lines() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir("/proc") {
+        for ent in rd.flatten() {
+            let fname = ent.file_name();
+            if !fname.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(comm) = fs::read_to_string(ent.path().join("comm")) {
+                out.push(comm.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    out
+}
+
+fn bin_in_path(bin: &str) -> bool {
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in path_env.split(':') {
+            if Path::new(dir).join(bin).exists() {
+                return true;
+            }
+        }
+    }
+    for dir in ["/usr/bin", "/usr/local/bin", "/bin"] {
+        if Path::new(dir).join(bin).exists() {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_browser_policy_active(spec: &LinuxBrowserSpec) -> bool {
+    for &p_str in spec.policy_paths {
+        if let Ok(txt) = fs::read_to_string(p_str) {
+            if spec.family == "gecko" {
+                if txt.contains("blocker-shield@blocker.local") {
+                    return true;
+                }
+            } else if txt.contains("ExtensionInstallForcelist") || txt.contains("URLBlocklist") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn detect_browsers(disabled_ids: &[String]) -> Vec<blocker_core::ipc::DetectedBrowser> {
+    let desktops = desktop_files_lower();
+    let flatpaks = flatpak_apps_lower();
+    let procs = running_proc_lines();
+
+    LINUX_BROWSERS
+        .iter()
+        .map(|spec| {
+            let native_bin = spec.bins.iter().any(|b| bin_in_path(b))
+                || spec.opt_bins.iter().any(|p| Path::new(p).exists())
+                || desktops
+                    .iter()
+                    .any(|d| spec.desktop_tokens.iter().any(|tok| d.contains(tok)));
+            let flatpak_hit = flatpaks
+                .iter()
+                .any(|f| spec.flatpak_ids.iter().any(|id| f == &id.to_ascii_lowercase()));
+
+            let installed = native_bin || flatpak_hit;
+            let running = procs
+                .iter()
+                .any(|p| spec.proc_tokens.iter().any(|tok| p.contains(tok)));
+            let policy_present = is_browser_policy_active(spec);
+            let explicitly_disabled = disabled_ids.iter().any(|d| d == spec.id);
+            let protected = policy_present && !explicitly_disabled;
+            let note = if flatpak_hit && !native_bin {
+                Some("Sandboxed Flatpak — system /etc policy paths may not apply inside sandbox".to_string())
+            } else {
+                None
+            };
+
+            blocker_core::ipc::DetectedBrowser {
+                id: spec.id.to_string(),
+                name: spec.name.to_string(),
+                family: spec.family.to_string(),
+                installed,
+                protected,
+                running,
+                policy_path: spec.policy_paths.first().copied().unwrap_or("").to_string(),
+                note,
+            }
+        })
+        .collect()
+}
+
+pub fn apply_browser_policy(id: &str, enabled: bool, cfg: &Config) -> Result<(), String> {
+    let spec = LINUX_BROWSERS
+        .iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| format!("unknown browser id: {}", id))?;
+    if enabled {
+        let effective = effective_cfg_for_policies(cfg);
+        write_browser_spec(spec, &effective);
+    } else {
+        remove_browser_spec(spec);
+    }
+    Ok(())
+}
+
+pub fn policies_apply(cfg: &Config) {
+    policies_apply_with_disabled(cfg, &[]);
+}
+
+pub fn policies_apply_with_disabled(cfg: &Config, disabled_ids: &[String]) {
+    let effective = effective_cfg_for_policies(cfg);
+    for spec in LINUX_BROWSERS {
+        if disabled_ids.iter().any(|d| d == spec.id) {
+            remove_browser_spec(spec);
+        } else {
+            write_browser_spec(spec, &effective);
+        }
     }
 }
 
 fn policies_remove() {
-    for &(dir, file, firefox) in POLICY_TARGETS {
-        let p = Path::new(dir).join(file);
-        if !p.exists() {
-            continue;
-        }
-        if firefox {
-            if let Ok(cur) = fs::read_to_string(&p) {
-                if !cur.contains("blocker-managed") {
-                    continue;
-                }
-            }
-        }
-        set_immutable(&p, false);
-        let _ = fs::remove_file(&p);
+    for spec in LINUX_BROWSERS {
+        remove_browser_spec(spec);
     }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "Blocker Web Shield",
-  "version": "2.9",
+  "version": "2.10",
   "manifest_version": 3,
   "description": "Blocker URL, Keyword, Short-Form Video, and Safe-Search Web Shield",
   "permissions": [
@@ -166,5 +166,11 @@
       ],
       "run_at": "document_start"
     }
-  ]
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
 }

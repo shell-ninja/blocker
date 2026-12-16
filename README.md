@@ -1,63 +1,99 @@
 <p align="center">
-  <img src="assets/blocker.png" alt="Blocker" width="180">
+  <img src="assets/blocker.png" alt="Blocker" width="160">
 </p>
 
-<h2 align="center">Blocker</h2>
+<h1 align="center">Blocker</h1>
 
 <p align="center">
-  <b>Cross-Platform, Tamper-Resistant System DNS &amp; Browser-Shield Blocker</b><br/>
-  Built in <b>Rust + Tauri v2</b> with a <b>Claymorphism UI</b> (Light &amp; Dark Modes) for <b>Linux</b> and <b>Windows</b>.
+  <b>Cross-Platform, Tamper-Resistant System DNS &amp; Browser-Shield Desktop App</b><br/>
+  Built with <b>Rust + Tauri v2</b> and a <b>Claymorphism UI</b> (Light &amp; Dark Modes) for <b>Linux</b> and <b>Windows</b>.
 </p>
 
 ---
 
-Blocker pairs a privileged pure-Rust background service (`blocker-daemon`) with an unprivileged Tauri v2 desktop control center (`blocker-gui`) and a force-installed Manifest V3 browser shield extension. Tightening protection is instant and unauthenticated; loosening rules, whitelisting, modifying curfew schedules, or stopping the daemon is gated by a PBKDF2-HMAC-SHA256 + active-uptime monotonic Lock Ratchet.
+Blocker pairs a privileged headless Rust background service (`blocker-daemon`) with an unprivileged Tauri v2 desktop Control Center (`blocker-gui`) and a force-installed Manifest V3 Browser Shield extension. Tightening protection is always instant; loosening rules, whitelisting, disabling a protected browser, modifying curfew schedules, stopping the daemon, or uninstalling is gated by an **asymmetric Lock Ratchet** (PBKDF2-HMAC-SHA256 password and/or persistent 24-hour waiting period).
+
+## Screenshots
+
+| Overview &amp; Live Traffic | Rules, Browser Shield &amp; Installed Browsers |
+|---|---|
+| ![Overview](assets/screenshots/home.png) | ![Rules and Browser Shield](assets/screenshots/rules.png) |
+
+| PC Curfew &amp; Lock Ratchet | Settings, Upstream DNS &amp; Uninstall |
+|---|---|
+| ![Curfew and Lock](assets/screenshots/curfew.png) | ![Settings](assets/screenshots/settings.png) |
 
 ## Architecture (Privilege Separation)
 
 | Component | Role | Privileges |
 |---|---|---|
-| `blocker-core` | Zero-alloc RFC 1035 DNS parser, `RuleSet` engine with false-positive overrides, AES-256-GCM vault & compile-time encrypted tables, PBKDF2 lock ratchet, curfew scheduler, analytics | Shared library |
-| `blocker-daemon` | Async Tokio UDP/TCP DNS proxy (`127.0.0.1:53`), HTTP redirect / Clay block page (`127.0.0.1:80`), pure-Rust CRX3/XPI server (`127.0.0.1:19288`), OS hardening (`systemd` + `nftables` + `chattr +i` + `LD_PRELOAD` on Linux; `LocalSystem` Service + DACL + WFP + Adapter DNS + Registry GPOs on Windows) | `root` (`systemd`) / `LocalSystem` (Windows Service) |
-| `blocker-gui` | Tauri v2 desktop GUI + tray app (`WebKitGTK` / `WebView2`) communicating over authenticated Unix socket (`/var/lib/blocker/control.sock`) or Windows Named Pipe (`\\.\pipe\blocker-control`), requesting elevation (`pkexec` / UAC) only for service install/repair | Unprivileged user session |
+| `crates/blocker-core` | RFC 1035 DNS parser, `RuleSet` engine with false-positive overrides, AES-256-GCM vault &amp; compile-time encrypted blocklists, PBKDF2 + 24h lock ratchet, PC curfew engine, analytics | Shared Rust crate |
+| `crates/blocker-daemon` | Async Tokio UDP/TCP DNS proxy (`127.0.0.1:53`), local Clay block page (`127.0.0.1:80`), CRX3/XPI &amp; policy server (`127.0.0.1:19288`), browser detection &amp; policy manager, OS hardening | `root` (`systemd`) / `LocalSystem` (Windows Service) |
+| `src-tauri` + `ui` (`blocker-gui`) | Tauri v2 desktop app &amp; system tray (`WebKitGTK` / `WebView2`) talking to `blocker-daemon` over Unix socket (`/var/lib/blocker/control.sock`) or Windows Named Pipe (`\\.\pipe\blocker-control`) | Unprivileged user session (`pkexec`/UAC only on setup/repair) |
+| `extension/` | MV3 Browser Shield (`shield.crx` for Chromium, AMO-signed `assets/shield.xpi` for Gecko) enforcing URL/keyword rules, YouTube Shorts, Instagram Reels/Explore/Search, and Facebook Reels | Force-installed via enterprise policy |
 
 ## Key Features
 
-- **High-Performance Local DNS Proxy & Rule Engine:** Supports domain suffix (`example.com`), TLD (`.xxx`), exact (`=host`), glob (`*.example.com`, `*sub*`), keyword (`kw:word` with hyphen stripping), and allow overrides (`!domain`, `!=host`, `!kw:word`, `!*glob*`) with word-boundary false-positive protection.
-- **Zero Plaintext Adult Terms at Rest:** Built-in StevenBlack & custom tables are compressed and AES-256-GCM encrypted at compile time (`crates/blocker-core/build.rs`); runtime rule stores use AES-256-GCM (`vault.rs`).
-- **SafeSearch & DoH/DoT Defense:** CNAME-rewrites major search engines to SafeSearch VIPs (suppressing `HTTPS`/`SVCB` bypass hints) and sinkholes known DoH/DoT endpoints + Firefox's canary domain.
-- **Tamper-Resistant Delay + Password Ratchet:** PBKDF2-HMAC-SHA256 (`200,000+` iterations) combined with a strictly monotonic active-uptime unlock countdown that system clock rollbacks cannot shorten.
-- **Night Curfew Auto-Shutdown:** Configurable 24h schedule (`HH:MM`) with midnight crossing, staged alerts at `30m`, `15m`, `5m`, and `1m`, boot grace timer (`15s`), and clock-rollback detection.
-- **Bundled MV3 Browser Shield:** Pure-Rust CRX3 & XPI packager serving `127.0.0.1:19288` + enterprise policies for Brave, Chrome, Chromium, Edge, Vivaldi, and Firefox, plus stale extension cache cleanup when browsers are closed.
-- **Claymorphism UI & Custom Clay SVG Icons:** Tactile Light & Dark themes, smooth gradient spline charts (`Today` / `Weekly` / `Monthly`), Quick DNS Check, Rules & Category Builder, Curfew & Lock controls, and native desktop notifications.
+- **System-Wide DNS Filtering &amp; SafeSearch:** Blocks adult domains, keywords, and DoH/DoT bypass endpoints (`dns.google`, `cloudflare-dns.com`, `use-application-dns.net`) and rewrites search engines to SafeSearch VIPs.
+- **Per-User Short-Form Blocking + Global Adult Shield:** Adult DNS/URL/keyword rules apply to every OS user; YouTube Shorts, Facebook Reels, Instagram Reels, and Instagram Explore toggles are scoped per Linux UID (`SO_PEERCRED` + `/proc/net/tcp`).
+- **Installed Browsers Manager:** Automatically detects installed Gecko (`Firefox`, `Zen Browser`, `LibreWolf`, `Floorp`, `Waterfox`) and Chromium (`Chrome`, `Chromium`, `Brave`, `Vivaldi`, `Edge`, `Opera`) browsers, deep-merges Gecko `policies.json` without overwriting vendor keys (such as Zen's `DisableAppUpdate: true`), and gates disabling behind the Lock Ratchet.
+- **Persistent 24-Hour / Password Lock Ratchet:** Survives app closes and PC shutdowns, blocks OS time-changing commands on Linux (`libtimeprotect.so` + Polkit rules), and guards against forward clock jumps via monotonic + SNTP checks.
+- **PC Curfew (Schedule &amp; Countdown Timer):** Supports overnight recurring schedules, one-shot countdown timers, pre-enforcement notifications (`5m` &amp; `1m`), and clean shutdown or network-cut enforcement.
+- **One-Click Authorized Uninstall:** Available in **Settings** only after Password or 24-hour Lock Ratchet authorization.
 
-## Build & Verify
+## Installation &amp; Usage
+
+### First-Run Setup
+1. Install the package for your OS (packages are generated in `pkgs/`).
+2. Launch **Blocker** (`blocker-gui`) from your application launcher or terminal.
+3. On first run, the **Setup** view prompts once for OS elevation (`pkexec` on Linux, UAC on Windows) to install `blocker-daemon`, configure your Lock Mode (`Both`, `Password Only`, or `Delay Only`), and arm OS protections.
+
+### Packages by OS
+
+| OS | Package Formats (`pkgs/`) | Install / Notes |
+|---|---|---|
+| **Linux** (`x86_64`) | `.run` self-extracting installer, `.deb` (Debian/Ubuntu), `.rpm` (Fedora/RHEL), `.AppImage`, `.tar.gz` | Run `sudo ./pkgs/blocker-*-linux-x86_64-installer.run` or install the `.deb`/`.rpm`, then launch `blocker-gui`. Uses `systemd`, `nftables`, `/etc/resolv.conf`, `chattr +i`, Polkit, and `libtimeprotect.so`. |
+| **Windows** (`x86_64`) | `blocker-*-windows-x86_64-setup.exe` (NSIS installer), `.msi`, `.zip` portable bundle | Run the installer as Administrator (or launch `blocker-gui.exe` and complete the guided UAC Setup page). Uses Windows Service (`LocalSystem`) + restricted DACL, WFP outbound `53`/`853` filters, adapter DNS pinning, and Registry GPOs. |
+
+## Building &amp; Packaging from Source
 
 ### Prerequisites
-- Rust toolchain (`rustc` / `cargo` stable)
-- Node.js 20+ & npm
-- Linux GUI build deps: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `gcc`, `nftables`
-- Windows GUI build deps: MSVC build tools & WebView2 runtime
+- **Rust** stable toolchain (`rustc` / `cargo`)
+- **Node.js** 20+ &amp; `npm`
+- **Linux deps:** `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `gcc`, `nftables`
+- **Windows deps (native or cross):** MSVC build tools (for native `.exe`/`.msi`) or `mingw-w64` + `nsis`/`msitools` (for Linux cross-packaging), WebView2 runtime
 
-### Run Tests
+### Build &amp; Package Commands
+All automation scripts live in `scripts/`:
+
 ```sh
-cargo test -p blocker-core
-cargo test -p blocker-daemon
+# Build UI + run tests + create Linux & Windows packages in pkgs/
+./scripts/package.sh --all
+
+# Linux packages only (.run, .deb, .tar.gz, optional .rpm/.AppImage)
+./scripts/package.sh --linux
+
+# Windows packages only
+./scripts/package.sh --windows
+
+# Regenerate extension icons from assets/blocker.png, run matcher tests,
+# sign assets/shield.xpi via Mozilla AMO (requires AMO_JWT_ISSUER & AMO_JWT_SECRET),
+# and then automatically invoke ./scripts/package.sh
+./scripts/prepare-extension.sh --linux
 ```
 
-### Build Frontend & Release Binaries
+### Verification Commands
 ```sh
-npm --prefix ui install
+cargo test --workspace
+cargo test -p blocker-daemon --features dev-paths
+node extension/shield_matcher.test.js
 npm --prefix ui run build
-cargo build --release --workspace
 ```
 
-### Install on Linux
-```sh
-./packaging/linux/install.sh --random-password --delay-hours 24 --curfew-start 01:00 --curfew-end 04:00
-```
+## AI Agents &amp; Contributors
 
-### Install on Windows (Elevated PowerShell)
-```powershell
-.\packaging\windows\blocker-service.ps1 -Action install
-```
+For a concise, single-file technical reference designed for AI coding agents and contributors, see **[AGENTS.md](AGENTS.md)**.
+
+---
+
+Created by **[Shell Ninja](https://github.com/shell-ninja)** · Source: **[github.com/shell-ninja/blocker](https://github.com/shell-ninja/blocker)**

@@ -12,7 +12,9 @@ fn emit_embedded_signed_xpi() {
     if let Ok(abs_xpi) = xpi_rel.canonicalize() {
         let len = fs::metadata(&abs_xpi).map(|m| m.len()).unwrap_or(0);
         if len > 0 {
-            let escaped = abs_xpi.to_string_lossy().replace('\\', "/");
+            let raw = abs_xpi.to_string_lossy();
+            let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+            let escaped = trimmed.replace('\\', "/");
             fs::write(
                 &embedded_rs,
                 format!("pub const EMBEDDED_SIGNED_XPI: Option<&[u8]> = Some(include_bytes!(\"{}\" ));\n", escaped),

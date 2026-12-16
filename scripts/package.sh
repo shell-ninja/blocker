@@ -3,16 +3,16 @@
 #              and Windows (setup .exe installer, .zip bundle, optional .msi) packages.
 #
 # Usage:
-#   ./package.sh                 # Build Linux + Windows packages (auto-detects cross tools)
-#   ./package.sh --linux         # Build Linux packages only
-#   ./package.sh --windows       # Build Windows packages only
-#   ./package.sh --install-deps  # Install missing cross-compilation / packaging deps (Arch/Debian/Fedora)
-#   ./package.sh --out-dir DIR   # Output directory (default: ./pkgs)
-#   ./package.sh --skip-tests    # Skip cargo test before packaging
-#   ./package.sh --help          # Show help
+#   ./scripts/package.sh                 # Build Linux + Windows packages (auto-detects cross tools)
+#   ./scripts/package.sh --linux         # Build Linux packages only
+#   ./scripts/package.sh --windows       # Build Windows packages only
+#   ./scripts/package.sh --install-deps  # Install missing cross-compilation / packaging deps (Arch/Debian/Fedora)
+#   ./scripts/package.sh --out-dir DIR   # Output directory (default: ./pkgs)
+#   ./scripts/package.sh --skip-tests    # Skip cargo test before packaging
+#   ./scripts/package.sh --help          # Show help
 
 set -euo pipefail
-cd "$(dirname "$(readlink -f "$0")")"
+cd "$(dirname "$(readlink -f "$0")")/.."
 
 VERSION="2.0.0"
 BUILD_LINUX=0
@@ -413,7 +413,7 @@ build_windows_packages() {
       warn "To enable Linux -> Windows .exe packaging, install:"
       warn "  Arch:   sudo pacman -S mingw-w64-gcc"
       warn "  Ubuntu: sudo apt install gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nsis"
-      warn "  Or run './package.sh --install-deps --windows'"
+      warn "  Or run './scripts/package.sh --install-deps --windows'"
       return 2
     fi
 
@@ -523,7 +523,7 @@ ls -lh "$DIST_DIR" || true
 
 if [ "$BUILD_WINDOWS" = 1 ] && [ "$WIN_STATUS" != 0 ]; then
   if [ "$WIN_STATUS" = 2 ] && [ "$EXPLICIT_WIN" = 0 ]; then
-    warn "Skipped Windows packaging (no cross-linker detected; run './package.sh --install-deps --windows' to enable)."
+    warn "Skipped Windows packaging (no cross-linker detected; run './scripts/package.sh --install-deps --windows' to enable)."
   else
     die "Windows packaging failed."
   fi

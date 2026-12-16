@@ -625,15 +625,133 @@ fn build_blocked_urls(firefox: bool, cfg: &Config) -> Vec<String> {
     list
 }
 
-const CHROMIUM_POLICY_KEYS: &[&str] = &[
-    r"SOFTWARE\Policies\BraveSoftware\Brave",
-    r"SOFTWARE\Policies\Google\Chrome",
-    r"SOFTWARE\Policies\Microsoft\Edge",
-    r"SOFTWARE\Policies\Chromium",
-    r"SOFTWARE\Policies\Vivaldi",
+struct WinBrowserSpec {
+    id: &'static str,
+    name: &'static str,
+    family: &'static str,
+    reg_key: &'static str,
+    app_paths: &'static [&'static str],
+    install_dirs: &'static [&'static str],
+    exe_names: &'static [&'static str],
+}
+
+const WIN_BROWSERS: &[WinBrowserSpec] = &[
+    WinBrowserSpec {
+        id: "firefox",
+        name: "Mozilla Firefox",
+        family: "gecko",
+        reg_key: r"SOFTWARE\Policies\Mozilla\Firefox",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\firefox.exe"],
+        install_dirs: &[r"C:\Program Files\Mozilla Firefox", r"C:\Program Files (x86)\Mozilla Firefox"],
+        exe_names: &["firefox.exe"],
+    },
+    WinBrowserSpec {
+        id: "zen",
+        name: "Zen Browser",
+        family: "gecko",
+        reg_key: r"SOFTWARE\Policies\Mozilla\Zen",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\zen.exe"],
+        install_dirs: &[r"C:\Program Files\Zen Browser", r"C:\Program Files (x86)\Zen Browser"],
+        exe_names: &["zen.exe"],
+    },
+    WinBrowserSpec {
+        id: "librewolf",
+        name: "LibreWolf",
+        family: "gecko",
+        reg_key: r"SOFTWARE\Policies\LibreWolf",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\librewolf.exe"],
+        install_dirs: &[r"C:\Program Files\LibreWolf", r"C:\Program Files (x86)\LibreWolf"],
+        exe_names: &["librewolf.exe"],
+    },
+    WinBrowserSpec {
+        id: "floorp",
+        name: "Floorp",
+        family: "gecko",
+        reg_key: r"SOFTWARE\Policies\Floorp",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\floorp.exe"],
+        install_dirs: &[r"C:\Program Files\Ablaze Floorp", r"C:\Program Files\Floorp"],
+        exe_names: &["floorp.exe"],
+    },
+    WinBrowserSpec {
+        id: "waterfox",
+        name: "Waterfox",
+        family: "gecko",
+        reg_key: r"SOFTWARE\Policies\Waterfox",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\waterfox.exe"],
+        install_dirs: &[r"C:\Program Files\Waterfox"],
+        exe_names: &["waterfox.exe"],
+    },
+    WinBrowserSpec {
+        id: "chrome",
+        name: "Google Chrome",
+        family: "chromium",
+        reg_key: r"SOFTWARE\Policies\Google\Chrome",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe"],
+        install_dirs: &[r"C:\Program Files\Google\Chrome\Application", r"C:\Program Files (x86)\Google\Chrome\Application"],
+        exe_names: &["chrome.exe"],
+    },
+    WinBrowserSpec {
+        id: "chromium",
+        name: "Chromium",
+        family: "chromium",
+        reg_key: r"SOFTWARE\Policies\Chromium",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chromium.exe"],
+        install_dirs: &[r"C:\Program Files\Chromium\Application"],
+        exe_names: &["chromium.exe"],
+    },
+    WinBrowserSpec {
+        id: "brave",
+        name: "Brave Browser",
+        family: "chromium",
+        reg_key: r"SOFTWARE\Policies\BraveSoftware\Brave",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\brave.exe"],
+        install_dirs: &[r"C:\Program Files\BraveSoftware\Brave-Browser\Application", r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application"],
+        exe_names: &["brave.exe"],
+    },
+    WinBrowserSpec {
+        id: "vivaldi",
+        name: "Vivaldi",
+        family: "chromium",
+        reg_key: r"SOFTWARE\Policies\Vivaldi",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\vivaldi.exe"],
+        install_dirs: &[r"C:\Program Files\Vivaldi\Application"],
+        exe_names: &["vivaldi.exe"],
+    },
+    WinBrowserSpec {
+        id: "edge",
+        name: "Microsoft Edge",
+        family: "chromium",
+        reg_key: r"SOFTWARE\Policies\Microsoft\Edge",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"],
+        install_dirs: &[r"C:\Program Files (x86)\Microsoft\Edge\Application", r"C:\Program Files\Microsoft\Edge\Application"],
+        exe_names: &["msedge.exe"],
+    },
+    WinBrowserSpec {
+        id: "opera",
+        name: "Opera",
+        family: "chromium",
+        reg_key: r"SOFTWARE\Policies\Opera Software",
+        app_paths: &[r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\opera.exe"],
+        install_dirs: &[r"C:\Program Files\Opera"],
+        exe_names: &["opera.exe"],
+    },
 ];
 
-pub fn policies_apply(cfg: &Config) {
+fn reg_key_exists(subkey: &str) -> bool {
+    use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY_LOCAL_MACHINE, KEY_READ};
+    let wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey = windows::Win32::System::Registry::HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, windows::core::PCWSTR(wide.as_ptr()), Some(0), KEY_READ, &mut hkey).is_ok() {
+            let _ = RegCloseKey(hkey);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn effective_cfg_for_policies(cfg: &Config) -> Config {
     let mut effective = cfg.clone();
     if effective.shield_ext_id.is_empty() {
         if let Ok(id) = fs::read_to_string(paths::shield_ext_id_file()) {
@@ -643,10 +761,81 @@ pub fn policies_apply(cfg: &Config) {
             }
         }
     }
+    effective
+}
 
-    let blocks = build_blocked_urls(false, &effective);
+fn merge_gecko_policies_json(existing_json: Option<&str>, cfg: &Config) -> String {
+    let mut root_obj = existing_json
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    root_obj.insert("blocker-managed".to_string(), serde_json::json!(true));
+    let mut policies = root_obj
+        .get("policies")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    policies.insert("DNSOverHTTPS".to_string(), serde_json::json!({ "Enabled": false, "Locked": true }));
+    policies.insert("BlockAboutConfig".to_string(), serde_json::json!(true));
+    policies.insert("BlockAboutAddons".to_string(), serde_json::json!(true));
+    policies.insert("IPProtectionAvailable".to_string(), serde_json::json!(false));
+    policies.insert("DisablePrivateBrowsing".to_string(), serde_json::json!(true));
+    let mut ext = policies
+        .get("ExtensionSettings")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    ext.insert(
+        "blocker-shield@blocker.local".to_string(),
+        serde_json::json!({
+            "installation_mode": "force_installed",
+            "install_url": "http://127.0.0.1:19288/shield.xpi",
+            "private_browsing": true
+        }),
+    );
+    policies.insert("ExtensionSettings".to_string(), serde_json::Value::Object(ext));
+    let ff_blocks = build_blocked_urls(true, cfg);
+    if !ff_blocks.is_empty() {
+        let mut wf = policies.get("WebsiteFilter").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        wf.insert("Block".to_string(), serde_json::json!(ff_blocks));
+        policies.insert("WebsiteFilter".to_string(), serde_json::Value::Object(wf));
+    }
+    root_obj.insert("policies".to_string(), serde_json::Value::Object(policies));
+    serde_json::to_string_pretty(&serde_json::Value::Object(root_obj)).unwrap()
+}
 
-    for &base in CHROMIUM_POLICY_KEYS {
+fn remove_gecko_blocker_keys(existing_json: &str) -> Option<String> {
+    let mut root_obj = serde_json::from_str::<serde_json::Value>(existing_json).ok()?.as_object()?.clone();
+    root_obj.remove("blocker-managed");
+    if let Some(mut policies) = root_obj.get("policies").and_then(|v| v.as_object()).cloned() {
+        for k in ["DNSOverHTTPS", "BlockAboutConfig", "BlockAboutAddons", "IPProtectionAvailable", "DisablePrivateBrowsing", "WebsiteFilter"] {
+            policies.remove(k);
+        }
+        if let Some(mut ext) = policies.get("ExtensionSettings").and_then(|v| v.as_object()).cloned() {
+            ext.remove("blocker-shield@blocker.local");
+            if ext.is_empty() {
+                policies.remove("ExtensionSettings");
+            } else {
+                policies.insert("ExtensionSettings".to_string(), serde_json::Value::Object(ext));
+            }
+        }
+        if policies.is_empty() {
+            root_obj.remove("policies");
+        } else {
+            root_obj.insert("policies".to_string(), serde_json::Value::Object(policies));
+        }
+    }
+    if root_obj.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string_pretty(&serde_json::Value::Object(root_obj)).unwrap())
+    }
+}
+
+fn write_win_browser_spec(spec: &WinBrowserSpec, effective: &Config) {
+    if spec.family == "chromium" {
+        let blocks = build_blocked_urls(false, effective);
+        let base = spec.reg_key;
         reg_set_sz(base, "DnsOverHttpsMode", "off");
         reg_set_dword(base, "BuiltInDnsClientEnabled", 0);
         if effective.safesearch {
@@ -655,7 +844,6 @@ pub fn policies_apply(cfg: &Config) {
         reg_set_dword(base, "IncognitoModeAvailability", 1);
         reg_set_dword(base, "BrowserGuestModeEnabled", 0);
         reg_set_dword(base, "DeveloperToolsAvailability", 1);
-
         if !effective.shield_ext_id.is_empty() {
             let upd = "http://127.0.0.1:19288/shield_update.xml";
             reg_set_sz(&format!(r"{}\ExtensionInstallSources", base), "1", "http://127.0.0.1:19288/*");
@@ -672,68 +860,118 @@ pub fn policies_apply(cfg: &Config) {
             });
             reg_set_sz(base, "ExtensionSettings", &ext_settings.to_string());
         }
-
         let url_key = format!(r"{}\URLBlocklist", base);
         reg_delete_tree(&url_key);
         for (i, u) in blocks.iter().enumerate() {
             reg_set_sz(&url_key, &(i + 1).to_string(), u);
         }
-    }
-
-    // Firefox GPO + distribution/policies.json
-    let ff_base = r"SOFTWARE\Policies\Mozilla\Firefox";
-    reg_set_dword(ff_base, "DisablePrivateBrowsing", 1);
-    reg_set_dword(&format!(r"{}\DNSOverHTTPS", ff_base), "Enabled", 0);
-    reg_set_dword(&format!(r"{}\DNSOverHTTPS", ff_base), "Locked", 1);
-
-    let ff_blocks = build_blocked_urls(true, &effective);
-    let ff_json = serde_json::json!({
-        "blocker-managed": true,
-        "policies": {
-            "DNSOverHTTPS": { "Enabled": false, "Locked": true },
-            "DisablePrivateBrowsing": true,
-            "ExtensionSettings": {
-                "blocker-shield@blocker.local": {
-                    "installation_mode": "force_installed",
-                    "install_url": "http://127.0.0.1:19288/shield.xpi",
-                    "private_browsing": true
-                }
-            },
-            "WebsiteFilter": { "Block": ff_blocks }
+    } else {
+        reg_set_dword(spec.reg_key, "DisablePrivateBrowsing", 1);
+        reg_set_dword(spec.reg_key, "BlockAboutConfig", 1);
+        reg_set_dword(spec.reg_key, "BlockAboutAddons", 1);
+        reg_set_dword(spec.reg_key, "IPProtectionAvailable", 0);
+        reg_set_dword(&format!(r"{}\DNSOverHTTPS", spec.reg_key), "Enabled", 0);
+        reg_set_dword(&format!(r"{}\DNSOverHTTPS", spec.reg_key), "Locked", 1);
+        for &dir in spec.install_dirs {
+            let p = Path::new(dir);
+            if p.exists() {
+                let dist = p.join("distribution");
+                let _ = fs::create_dir_all(&dist);
+                let pj = dist.join("policies.json");
+                let existing = fs::read_to_string(&pj).ok();
+                let merged = merge_gecko_policies_json(existing.as_deref(), effective);
+                let _ = fs::write(&pj, merged);
+            }
         }
-    });
-    for ff_dir in [
-        r"C:\Program Files\Mozilla Firefox\distribution",
-        r"C:\Program Files (x86)\Mozilla Firefox\distribution",
-    ] {
-        let p = Path::new(ff_dir);
-        if p.parent().is_some_and(|parent| parent.exists()) {
-            let _ = fs::create_dir_all(p);
-            let _ = fs::write(
-                p.join("policies.json"),
-                serde_json::to_string_pretty(&ff_json).unwrap(),
-            );
+    }
+}
+
+fn remove_win_browser_spec(spec: &WinBrowserSpec) {
+    reg_delete_tree(spec.reg_key);
+    if spec.family == "gecko" {
+        for &dir in spec.install_dirs {
+            let pj = Path::new(dir).join("distribution").join("policies.json");
+            if let Ok(cur) = fs::read_to_string(&pj) {
+                match remove_gecko_blocker_keys(&cur) {
+                    Some(rem) => {
+                        let _ = fs::write(&pj, rem);
+                    }
+                    None => {
+                        let _ = fs::remove_file(&pj);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn detect_browsers(disabled_ids: &[String]) -> Vec<blocker_core::ipc::DetectedBrowser> {
+    let task_txt = Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase())
+        .unwrap_or_default();
+
+    WIN_BROWSERS
+        .iter()
+        .map(|spec| {
+            let installed = spec.install_dirs.iter().any(|d| Path::new(d).exists())
+                || spec.app_paths.iter().any(|k| reg_key_exists(k));
+            let running = spec.exe_names.iter().any(|e| task_txt.contains(e));
+            let policy_present = reg_key_exists(spec.reg_key)
+                || spec.install_dirs.iter().any(|d| {
+                    fs::read_to_string(Path::new(d).join("distribution").join("policies.json"))
+                        .map(|s| s.contains("blocker-shield@blocker.local"))
+                        .unwrap_or(false)
+                });
+            let protected = policy_present && !disabled_ids.iter().any(|d| d == spec.id);
+            blocker_core::ipc::DetectedBrowser {
+                id: spec.id.to_string(),
+                name: spec.name.to_string(),
+                family: spec.family.to_string(),
+                installed,
+                protected,
+                running,
+                policy_path: format!(r"HKLM\{}", spec.reg_key),
+                note: None,
+            }
+        })
+        .collect()
+}
+
+pub fn apply_browser_policy(id: &str, enabled: bool, cfg: &Config) -> Result<(), String> {
+    let spec = WIN_BROWSERS
+        .iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| format!("unknown browser id: {}", id))?;
+    if enabled {
+        let effective = effective_cfg_for_policies(cfg);
+        write_win_browser_spec(spec, &effective);
+    } else {
+        remove_win_browser_spec(spec);
+    }
+    Ok(())
+}
+
+pub fn policies_apply(cfg: &Config) {
+    policies_apply_with_disabled(cfg, &[]);
+}
+
+pub fn policies_apply_with_disabled(cfg: &Config, disabled_ids: &[String]) {
+    let effective = effective_cfg_for_policies(cfg);
+    for spec in WIN_BROWSERS {
+        if disabled_ids.iter().any(|d| d == spec.id) {
+            remove_win_browser_spec(spec);
+        } else {
+            write_win_browser_spec(spec, &effective);
         }
     }
 }
 
 fn policies_remove() {
-    for &base in CHROMIUM_POLICY_KEYS {
-        reg_delete_tree(base);
-    }
-    reg_delete_tree(r"SOFTWARE\Policies\Mozilla\Firefox");
-    for ff_dir in [
-        r"C:\Program Files\Mozilla Firefox\distribution\policies.json",
-        r"C:\Program Files (x86)\Mozilla Firefox\distribution\policies.json",
-    ] {
-        let p = Path::new(ff_dir);
-        if p.exists() {
-            if let Ok(cur) = fs::read_to_string(p) {
-                if cur.contains("blocker-managed") {
-                    let _ = fs::remove_file(p);
-                }
-            }
-        }
+    for spec in WIN_BROWSERS {
+        remove_win_browser_spec(spec);
     }
 }
 

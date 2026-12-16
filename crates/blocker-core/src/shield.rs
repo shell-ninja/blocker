@@ -44,6 +44,8 @@ pub struct BrowserShieldPolicy {
     pub policy_version: u64,
     pub block_action: BlockAction,
     pub theme_hint: String,
+    pub disabled_browsers: Vec<String>,
+    pub auto_protect_new_browsers: bool,
 }
 
 impl Default for BrowserShieldPolicy {
@@ -61,6 +63,8 @@ impl Default for BrowserShieldPolicy {
             policy_version: 1,
             block_action: BlockAction::LocalClayPopup,
             theme_hint: "auto".to_string(),
+            disabled_browsers: Vec::new(),
+            auto_protect_new_browsers: true,
         }
     }
 }
@@ -195,6 +199,8 @@ impl BrowserShieldPolicy {
             policy_version: self.policy_version,
             block_action: self.block_action.clone(),
             theme_hint: self.theme_hint.clone(),
+            disabled_browsers: self.disabled_browsers.clone(),
+            auto_protect_new_browsers: self.auto_protect_new_browsers,
         }
     }
 

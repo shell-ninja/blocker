@@ -249,7 +249,7 @@ pub fn manifest_version(assets: &[(&str, Vec<u8>)]) -> String {
             }
         }
     }
-    "2.9".to_string()
+    "2.10".to_string()
 }
 
 pub fn prepare_extension_packages(state: &CrxServerState, write_to_disk: bool) -> Result<String, String> {
@@ -305,7 +305,11 @@ pub fn prepare_extension_packages(state: &CrxServerState, write_to_disk: bool) -
             let ext_out = dir.join(sub);
             let _ = fs::create_dir_all(&ext_out);
             for (name, data) in &assets {
-                let _ = vault::write_atomic(&ext_out.join(name), data, 0o644);
+                let target = ext_out.join(name);
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = vault::write_atomic(&target, data, 0o644);
             }
         }
     }

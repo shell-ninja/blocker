@@ -30,6 +30,18 @@ pub fn policies_apply(cfg: &Config) {
     os::policies_apply(cfg);
 }
 
+pub fn policies_apply_with_disabled(cfg: &Config, disabled_ids: &[String]) {
+    os::policies_apply_with_disabled(cfg, disabled_ids);
+}
+
+pub fn detect_browsers(disabled_ids: &[String]) -> Vec<blocker_core::ipc::DetectedBrowser> {
+    os::detect_browsers(disabled_ids)
+}
+
+pub fn apply_browser_policy(id: &str, enabled: bool, cfg: &Config) -> Result<(), String> {
+    os::apply_browser_policy(id, enabled, cfg)
+}
+
 pub fn health_matrix(cfg: &Config, crx_active: bool) -> Vec<HealthCheckItem> {
     os::health_matrix(cfg, crx_active)
 }

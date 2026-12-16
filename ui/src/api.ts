@@ -9,6 +9,7 @@ import type {
   ConfigPatch,
   CurfewConfig,
   CurfewPatch,
+  BrowserListResult,
   DaemonStatus,
   IpcResponse,
   RulesListResult,
@@ -496,6 +497,32 @@ export const api = {
     safeInvoke<DaemonStatus>("update_config", { patch, password: password ?? null }),
   testAlert: () => safeInvoke<void>("test_alert"),
   refreshPolicies: () => safeInvoke<void>("refresh_browser_policies"),
+  getBrowsers: async (): Promise<IpcResponse<BrowserListResult>> => {
+    if (isTauriEnv()) {
+      return await safeInvoke<BrowserListResult>("get_browsers");
+    }
+    return {
+      ok: true,
+      code: "OK",
+      message: "preview",
+      data: {
+        kind: "Browsers",
+        value: {
+          auto_protect_new_browsers: true,
+          browsers: [
+            { id: "firefox", name: "Mozilla Firefox", family: "gecko", installed: true, protected: true, running: true, policy_path: "/etc/firefox/policies/policies.json", note: null },
+            { id: "zen", name: "Zen Browser", family: "gecko", installed: true, protected: false, running: false, policy_path: "/etc/zen/policies/policies.json", note: null },
+            { id: "brave", name: "Brave Browser", family: "chromium", installed: true, protected: true, running: false, policy_path: "/etc/brave/policies/managed/blocker.json", note: null },
+          ],
+        },
+      },
+    };
+  },
+  setBrowserProtected: (id: string, enabled: boolean, password?: string) =>
+    safeInvoke<BrowserListResult>("set_browser_protected", { id, enabled, password: password ?? null }),
+  protectAllBrowsers: () => safeInvoke<BrowserListResult>("protect_all_browsers"),
+  setAutoProtectNewBrowsers: (enabled: boolean, password?: string) =>
+    safeInvoke<BrowserListResult>("set_auto_protect_new_browsers", { enabled, password: password ?? null }),
   clearBrowserCache: () => safeInvoke<void>("clear_browser_cache"),
   stopDaemon: (password?: string, upgrade = false) =>
     safeInvoke<void>("stop_daemon", { password: password ?? null, upgrade }),

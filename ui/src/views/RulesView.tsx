@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import type { BrowserShieldPolicy, DaemonStatus, RuleItem, RulesListResult } from "../types";
+import React, { useEffect, useMemo, useState } from "react";
+import type { BrowserShieldPolicy, DaemonStatus, DetectedBrowser, RuleItem, RulesListResult } from "../types";
 import { api } from "../api";
 import {
   AddNewIcon,
@@ -284,6 +284,87 @@ export const RulesView: React.FC<RulesViewProps> = ({
     }
   }
 
+  const [browsers, setBrowsers] = useState<DetectedBrowser[]>([]);
+  const [autoProtectNew, setAutoProtectNew] = useState(true);
+  const [browsersBusy, setBrowsersBusy] = useState(false);
+
+  async function loadBrowsers() {
+    const res = await api.getBrowsers();
+    if (res.ok && res.data?.value) {
+      setBrowsers(res.data.value.browsers);
+      setAutoProtectNew(res.data.value.auto_protect_new_browsers);
+    }
+  }
+
+  useEffect(() => {
+    loadBrowsers();
+  }, []);
+
+  async function handleToggleBrowser(b: DetectedBrowser) {
+    if (!b.protected) {
+      setBrowsersBusy(true);
+      try {
+        const res = await api.setBrowserProtected(b.id, true);
+        onToast(res.message, res.ok);
+        if (res.ok && res.data?.value) {
+          setBrowsers(res.data.value.browsers);
+          setAutoProtectNew(res.data.value.auto_protect_new_browsers);
+        }
+      } finally {
+        setBrowsersBusy(false);
+      }
+      return;
+    }
+    onRequireLock(`Disable Browser Shield for ${b.name}`, async (pw) => {
+      const res = await api.setBrowserProtected(b.id, false, pw);
+      if (res.ok && res.data?.value) {
+        setBrowsers(res.data.value.browsers);
+        setAutoProtectNew(res.data.value.auto_protect_new_browsers);
+      }
+      return res;
+    });
+  }
+
+  async function handleProtectAll() {
+    setBrowsersBusy(true);
+    try {
+      const res = await api.protectAllBrowsers();
+      onToast(res.message, res.ok);
+      if (res.ok && res.data?.value) {
+        setBrowsers(res.data.value.browsers);
+        setAutoProtectNew(res.data.value.auto_protect_new_browsers);
+      }
+    } finally {
+      setBrowsersBusy(false);
+    }
+  }
+
+  async function handleToggleAutoProtect() {
+    if (!autoProtectNew) {
+      setBrowsersBusy(true);
+      try {
+        const res = await api.setAutoProtectNewBrowsers(true);
+        onToast(res.message, res.ok);
+        if (res.ok && res.data?.value) {
+          setBrowsers(res.data.value.browsers);
+          setAutoProtectNew(res.data.value.auto_protect_new_browsers);
+        }
+      } finally {
+        setBrowsersBusy(false);
+      }
+      return;
+    }
+    onRequireLock("Disable auto-protect for newly installed browsers", async (pw) => {
+      const res = await api.setAutoProtectNewBrowsers(false, pw);
+      if (res.ok && res.data?.value) {
+        setBrowsers(res.data.value.browsers);
+        setAutoProtectNew(res.data.value.auto_protect_new_browsers);
+      }
+      return res;
+    });
+  }
+
+  const installedBrowsers = browsers.filter((b) => b.installed);
   const browserUrls = policy?.url_rules ?? [];
   const browserKeywords = policy?.keyword_rules ?? [];
   const browserWhitelist = policy?.whitelist_rules ?? [];
@@ -345,6 +426,142 @@ export const RulesView: React.FC<RulesViewProps> = ({
             );
           })}
         </div>
+      </section>
+
+      {/* Installed Browsers Manager Card */}
+      <section className="clay-card" style={{ display: "flex", flexDirection: "column", gap: 14 }} data-testid="installed-browsers-card">
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <BrowserShieldIcon size={26} />
+            <div>
+              <h2 style={{ margin: 0, fontSize: 16.5, fontWeight: 800 }}>Installed Browsers</h2>
+              <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 2 }}>
+                Enforce Blocker Web Shield across Gecko &amp; Chromium browsers. Enabling is instant; disabling requires Lock Ratchet.
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+              <span style={{ color: "var(--text-secondary)" }}>Auto-protect new browsers</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoProtectNew}
+                className={`clay-switch ${autoProtectNew ? "on" : ""}`}
+                disabled={browsersBusy}
+                onClick={handleToggleAutoProtect}
+                data-testid="toggle-auto-protect-browsers"
+              >
+                <span className="clay-switch-thumb" />
+              </button>
+            </label>
+            <button
+              type="button"
+              className="clay-btn clay-btn-primary"
+              style={{ padding: "8px 14px", fontSize: 12.5 }}
+              disabled={browsersBusy || installedBrowsers.length === 0}
+              onClick={handleProtectAll}
+              data-testid="protect-all-browsers-btn"
+            >
+              Protect All
+            </button>
+          </div>
+        </div>
+
+        {installedBrowsers.length === 0 ? (
+          <div className="clay-inset" style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            No supported browsers detected on this system yet.
+          </div>
+        ) : (
+          <div className="grid-2">
+            {installedBrowsers.map((b) => {
+              const statusLabel = b.note
+                ? "Sandboxed"
+                : b.protected && b.running
+                ? "Restart Required"
+                : b.protected
+                ? "Protected"
+                : "Unprotected";
+              const statusColor = b.note || (b.protected && b.running)
+                ? "#F59E0B"
+                : b.protected
+                ? "#10B981"
+                : "#F43F5E";
+              const statusBg = b.note || (b.protected && b.running)
+                ? "rgba(245, 158, 11, 0.14)"
+                : b.protected
+                ? "rgba(16, 185, 129, 0.14)"
+                : "rgba(244, 63, 94, 0.14)";
+              return (
+                <div
+                  key={b.id}
+                  className="clay-inset"
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}
+                  data-testid={`browser-row-${b.id}`}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                    <div
+                      className="squircle-badge"
+                      style={{
+                        width: 36,
+                        height: 36,
+                        borderRadius: 12,
+                        fontSize: 12,
+                        fontWeight: 800,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {b.name.slice(0, 2).toUpperCase()}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 13.5, fontWeight: 700 }}>{b.name}</span>
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 800,
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            color: statusColor,
+                            background: statusBg,
+                          }}
+                        >
+                          {statusLabel}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: "var(--text-secondary)",
+                          marginTop: 2,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                        title={b.note ?? b.policy_path}
+                      >
+                        {b.note ?? `${b.family.toUpperCase()} · ${b.policy_path}`}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={b.protected}
+                    className={`clay-switch ${b.protected ? "on" : ""}`}
+                    disabled={browsersBusy}
+                    onClick={() => handleToggleBrowser(b)}
+                    data-testid={`toggle-browser-${b.id}`}
+                  >
+                    <span className="clay-switch-thumb" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Browser URL & Keyword Rules Card */}
